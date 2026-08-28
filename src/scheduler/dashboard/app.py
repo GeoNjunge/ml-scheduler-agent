@@ -1,0 +1,267 @@
+from __future__ import annotations
+
+"""FastAPI Web Application and REST/SSE API for the Observability Dashboard."""
+
+import asyncio
+from datetime import datetime, timezone
+import json
+import logging
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .state_manager import DashboardStateManager
+from ..config import check_subsystem_health
+
+logger = logging.getLogger(__name__)
+
+
+# -----------------------------------------------------------------------------
+# Request / Response Schemas
+# -----------------------------------------------------------------------------
+
+class CriticalJobTriggerRequest(BaseModel):
+    name: str = Field(default="urgent-llama3-lora-finetune", description="Name of the critical job.")
+    gpu_required: float = Field(default=1.0, ge=0.0, description="GPUs required.")
+    cpu_required: float = Field(default=8.0, ge=0.0, description="CPUs required.")
+    memory_required_gb: float = Field(default=64.0, ge=0.0, description="Memory required in GB.")
+    estimated_runtime_minutes: float = Field(default=45.0, gt=0.0, description="Estimated duration.")
+    deadline_minutes: float = Field(default=60.0, gt=0.0, description="Minutes from now until deadline.")
+    correlation_id: Optional[str] = Field(default=None, description="Optional tracking correlation ID.")
+
+
+class ResourceSpikeTriggerRequest(BaseModel):
+    resource_id: str = Field(default="node-gpu-a100-1", description="Target compute node.")
+    cpu_spike_pct: float = Field(default=98.0, ge=0.0, le=100.0, description="Simulated CPU % spike.")
+    memory_spike_pct: float = Field(default=95.0, ge=0.0, le=100.0, description="Simulated RAM % spike.")
+    correlation_id: Optional[str] = Field(default=None, description="Optional tracking correlation ID.")
+
+
+class JobFailureTriggerRequest(BaseModel):
+    job_id: Optional[str] = Field(default=None, description="Target job ID to fail.")
+    failure_reason: str = Field(default="CUDA Out of Memory in forward pass (OOM)", description="Reason for crash.")
+    correlation_id: Optional[str] = Field(default=None, description="Optional tracking correlation ID.")
+
+
+# -----------------------------------------------------------------------------
+# Application Factory
+# -----------------------------------------------------------------------------
+
+def create_dashboard_app(
+    state_manager: Optional[DashboardStateManager] = None,
+    title: str = "Autonomous ML Workload Scheduler Dashboard",
+) -> FastAPI:
+    """Create and configure the FastAPI Observability Dashboard application."""
+    manager = state_manager or DashboardStateManager()
+
+    app = FastAPI(
+        title=title,
+        version="0.8.0",
+        description="Multimodal Observability & Live Agent Reasoning Control Panel for Autonomous ML Scheduling.",
+    )
+
+    # Enable CORS for local development and embedded frames
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # Store state manager in application state
+    app.state.manager = manager
+
+    # -------------------------------------------------------------------------
+    # Health & System Status
+    # -------------------------------------------------------------------------
+
+    @app.get("/health", tags=["System"])
+    def health_check() -> Dict[str, Any]:
+        """Health check endpoint with deep subsystem connectivity diagnostics."""
+        diag = check_subsystem_health(
+            backend=manager.scheduler.backend if hasattr(manager, "scheduler") else None,
+            storage=manager.storage_repo if hasattr(manager, "storage_repo") else None,
+            pubsub=manager.pubsub if hasattr(manager, "pubsub") else None,
+        )
+        return {
+            "status": diag["status"],
+            "service": "ml-workload-scheduler-observability",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "version": "0.8.0",
+            "components": diag["components"],
+            "details": diag["details"],
+        }
+
+    # -------------------------------------------------------------------------
+    # Stream 1: Cluster & Hardware Telemetry
+    # -------------------------------------------------------------------------
+
+    @app.get("/api/v1/cluster/state", tags=["Observability"])
+    def get_cluster_state() -> Dict[str, Any]:
+        """Retrieve point-in-time cluster state, node allocations, and utilization percentages."""
+        return manager.get_cluster_state()
+
+    @app.get("/api/v1/resources", tags=["Observability"])
+    def get_resources() -> List[Dict[str, Any]]:
+        """Retrieve list of all compute resources and hardware accelerators."""
+        return manager.get_resources()
+
+    @app.get("/api/v1/telemetry", tags=["Observability"])
+    def get_telemetry() -> Dict[str, Any]:
+        """Retrieve real-time telemetry curves (loss trends, epoch progression, hardware power/temp)."""
+        return manager.get_telemetry()
+
+    # -------------------------------------------------------------------------
+    # Stream 2: Workload Queue & State Machine
+    # -------------------------------------------------------------------------
+
+    @app.get("/api/v1/jobs", tags=["Observability"])
+    def get_jobs() -> List[Dict[str, Any]]:
+        """Retrieve all workloads enriched with priority, state machine status, and deadline countdowns."""
+        return manager.get_jobs()
+
+    # -------------------------------------------------------------------------
+    # Stream 3: Live Agent Reasoning Feed (Multimodal Chronicle)
+    # -------------------------------------------------------------------------
+
+    @app.get("/api/v1/events/activity", tags=["Agent Reasoning"])
+    def get_activity_feed(
+        correlation_id: Optional[str] = Query(None, description="Filter by correlation ID"),
+        limit: int = Query(50, ge=1, le=200, description="Number of recent activities to return"),
+    ) -> List[Dict[str, Any]]:
+        """Retrieve the 7-step autonomous reasoning activity chronicle."""
+        return manager.get_activity_feed(correlation_id=correlation_id, limit=limit)
+
+    # -------------------------------------------------------------------------
+    # Stream 4: Decision Audit & Correlation Inspector
+    # -------------------------------------------------------------------------
+
+    @app.get("/api/v1/decisions", tags=["Audit Memory"])
+    def get_decisions(
+        correlation_id: Optional[str] = Query(None, description="Filter by correlation ID"),
+        limit: int = Query(50, ge=1, le=200, description="Max decision records to return"),
+    ) -> List[Dict[str, Any]]:
+        """Retrieve immutable decision records from Firestore / Memory audit storage."""
+        return manager.get_decisions(correlation_id=correlation_id, limit=limit)
+
+    # -------------------------------------------------------------------------
+    # Demo Scenario Control Bar (Interactive Triggers)
+    # -------------------------------------------------------------------------
+
+    @app.post("/api/v1/scenarios/trigger_critical_job", tags=["Demo Scenarios"])
+    def trigger_critical_job(request: Optional[CriticalJobTriggerRequest] = None) -> Dict[str, Any]:
+        """Dispatches a JOB_SUBMITTED event for an urgent deadline-constrained LLM workload."""
+        req = request or CriticalJobTriggerRequest()
+        return manager.trigger_critical_job_submission(
+            job_name=req.name,
+            gpu_required=req.gpu_required,
+            cpu_required=req.cpu_required,
+            memory_required_gb=req.memory_required_gb,
+            estimated_runtime_minutes=req.estimated_runtime_minutes,
+            deadline_minutes=req.deadline_minutes,
+            correlation_id=req.correlation_id,
+        )
+
+    @app.post("/api/v1/scenarios/trigger_resource_spike", tags=["Demo Scenarios"])
+    def trigger_resource_spike(request: Optional[ResourceSpikeTriggerRequest] = None) -> Dict[str, Any]:
+        """Dispatches a RESOURCE_SPIKE telemetry event inducing contention."""
+        req = request or ResourceSpikeTriggerRequest()
+        return manager.trigger_resource_spike(
+            resource_id=req.resource_id,
+            cpu_spike_pct=req.cpu_spike_pct,
+            memory_spike_pct=req.memory_spike_pct,
+            correlation_id=req.correlation_id,
+        )
+
+    @app.post("/api/v1/scenarios/trigger_job_failure", tags=["Demo Scenarios"])
+    def trigger_job_failure(request: Optional[JobFailureTriggerRequest] = None) -> Dict[str, Any]:
+        """Dispatches a JOB_FAILED event and activates autonomous failure recovery workflow."""
+        req = request or JobFailureTriggerRequest()
+        return manager.trigger_job_failure(
+            job_id=req.job_id,
+            failure_reason=req.failure_reason,
+            correlation_id=req.correlation_id,
+        )
+
+    @app.post("/api/v1/scenarios/reset", tags=["Demo Scenarios"])
+    def reset_cluster_state() -> Dict[str, Any]:
+        """Resets the simulator/VM, storage repositories, and chronicle back to initial clean demo state."""
+        return manager.reset_cluster_state()
+
+    # -------------------------------------------------------------------------
+    # Real-Time SSE Stream Endpoint
+    # -------------------------------------------------------------------------
+
+    @app.get("/api/v1/stream/events", tags=["Live Stream"])
+    async def stream_live_events(request: Request) -> StreamingResponse:
+        """Server-Sent Events (SSE) stream delivering real-time cluster telemetry and activity items."""
+        queue: asyncio.Queue[str] = asyncio.Queue()
+
+        def on_activity(item: Dict[str, Any]):
+            try:
+                msg = f"event: activity\ndata: {json.dumps(item)}\n\n"
+                queue.put_nowait(msg)
+            except Exception:
+                pass
+
+        manager.subscribe_activity(on_activity)
+
+        async def event_generator():
+            try:
+                # Send initial snapshot event
+                initial_state = manager.get_cluster_state()
+                yield f"event: snapshot\ndata: {json.dumps(initial_state)}\n\n"
+
+                while True:
+                    if await request.is_disconnected():
+                        break
+
+                    try:
+                        # Wait for an activity or emit regular heartbeat with cluster stats
+                        msg = await asyncio.wait_for(queue.get(), timeout=2.0)
+                        yield msg
+                    except asyncio.TimeoutError:
+                        # Periodic state heartbeat
+                        heartbeat_data = {
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "utilization": manager.get_cluster_state()["overall_utilization"],
+                            "counts": manager.get_cluster_state()["counts"],
+                        }
+                        yield f"event: heartbeat\ndata: {json.dumps(heartbeat_data)}\n\n"
+            finally:
+                manager.unsubscribe_activity(on_activity)
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    # -------------------------------------------------------------------------
+    # Single-Page Frontend HTML UI
+    # -------------------------------------------------------------------------
+
+    static_dir = Path(__file__).parent / "static"
+    index_file = static_dir / "index.html"
+
+    @app.get("/", response_class=HTMLResponse, tags=["Dashboard UI"])
+    def get_dashboard_ui() -> HTMLResponse:
+        """Serve the single-page Multimodal Observability Dashboard UI."""
+        if index_file.exists():
+            return HTMLResponse(content=index_file.read_text(encoding="utf-8"))
+        return HTMLResponse(content="<h1>Autonomous ML Scheduler Dashboard</h1><p>UI loading...</p>")
+
+    if static_dir.exists():
+        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+    return app

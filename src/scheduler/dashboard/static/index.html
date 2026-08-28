@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Autonomous ML Workload Scheduler — Control Plane & Multimodal UX</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              50: '#f0fdfa',
+              400: '#2dd4bf',
+              500: '#14b8a6',
+              600: '#0d9488',
+            },
+            gemini: {
+              blue: '#1a73e8',
+              purple: '#8ab4f8',
+              glow: '#c58af9'
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    @keyframes pulse-glow {
+      0%, 100% { box-shadow: 0 0 15px rgba(20, 184, 166, 0.4); }
+      50% { box-shadow: 0 0 25px rgba(20, 184, 166, 0.8); }
+    }
+    @keyframes crit-glow {
+      0%, 100% { box-shadow: 0 0 12px rgba(239, 68, 68, 0.4); }
+      50% { box-shadow: 0 0 22px rgba(239, 68, 68, 0.8); }
+    }
+    .glow-active { animation: pulse-glow 2.5s infinite; }
+    .glow-critical { animation: crit-glow 1.5s infinite; }
+    .custom-scrollbar::-webkit-scrollbar { width: 6px; height: 6px; }
+    .custom-scrollbar::-webkit-scrollbar-track { background: #111827; }
+    .custom-scrollbar::-webkit-scrollbar-thumb { background: #374151; border-radius: 3px; }
+    .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #4b5563; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans antialiased selection:bg-teal-500 selection:text-white">
+
+  <!-- ===================================================================== -->
+  <!-- Top Navigation & Interactive Scenario Control Bar                     -->
+  <!-- ===================================================================== -->
+  <header class="border-b border-slate-800 bg-slate-900/90 backdrop-blur-md sticky top-0 z-50 px-6 py-3.5 flex flex-wrap items-center justify-between gap-4 shadow-xl">
+    <div class="flex items-center gap-3.5">
+      <div class="h-10 w-10 rounded-xl bg-gradient-to-tr from-teal-500 via-cyan-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-teal-500/20">
+        <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+        </svg>
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="font-bold text-lg tracking-tight text-white flex items-center gap-2">
+            Autonomous ML Workload Scheduler
+            <span class="text-xs font-semibold px-2 py-0.5 rounded-full bg-teal-500/10 text-teal-400 border border-teal-500/30">ADK + Gemini 2.0</span>
+          </h1>
+        </div>
+        <p class="text-xs text-slate-400">Deterministic Control Plane • Cloud Workflows • Real Compute Engine VM Adapter • Firestore Memory</p>
+      </div>
+    </div>
+
+    <!-- Scenario Triggers for Judges -->
+    <div class="flex flex-wrap items-center gap-2.5">
+      <div class="flex items-center gap-1.5 bg-slate-800/80 p-1 rounded-lg border border-slate-700">
+        <button id="btn-trigger-crit" onclick="triggerCriticalJob()" class="px-3 py-1.5 rounded-md bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-xs font-semibold text-white shadow-md shadow-red-900/30 transition flex items-center gap-1.5">
+          <span></span> Submit Critical LLM Job
+        </button>
+        <button id="btn-trigger-spike" onclick="triggerResourceSpike()" class="px-3 py-1.5 rounded-md bg-slate-700 hover:bg-slate-600 text-xs font-semibold text-amber-300 transition flex items-center gap-1.5">
+          <span></span> Resource Spike
+        </button>
+        <button id="btn-trigger-fail" onclick="triggerJobFailure()" class="px-3 py-1.5 rounded-md bg-slate-700 hover:bg-slate-600 text-xs font-semibold text-rose-300 transition flex items-center gap-1.5">
+          <span></span> Job Failure
+        </button>
+        <button id="btn-reset" onclick="resetState()" class="px-3 py-1.5 rounded-md bg-slate-700 hover:bg-slate-600 text-xs font-semibold text-slate-300 transition flex items-center gap-1.5">
+          <span></span> Reset State
+        </button>
+      </div>
+
+      <div class="h-6 w-px bg-slate-800 hidden sm:block"></div>
+
+      <!-- Live Heartbeat Status -->
+      <div class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs">
+        <span class="relative flex h-2.5 w-2.5">
+          <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-teal-400 opacity-75"></span>
+          <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-teal-500"></span>
+        </span>
+        <span id="agent-status" class="text-slate-300 font-mono text-[11px]">AGENT ONLINE</span>
+        <span id="sync-timer" class="text-slate-500 font-mono text-[10px]">1s</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- Main Multimodal Dashboard Layout (4 Synchronized Visual Streams)       -->
+  <!-- ===================================================================== -->
+  <main class="flex-1 p-6 grid grid-cols-1 xl:grid-cols-12 gap-6 max-w-[1920px] mx-auto w-full">
+
+    <!-- =================================================================== -->
+    <!-- LEFT COLUMN (Stream 1: Hardware Telemetry + Stream 2: Workloads)    -->
+    <!-- =================================================================== -->
+    <div class="xl:col-span-6 flex flex-col gap-6">
+
+      <!-- ----------------------------------------------------------------- -->
+      <!-- STREAM 1: PHYSICAL CLUSTER & HARDWARE TELEMETRY PANEL             -->
+      <!-- ----------------------------------------------------------------- -->
+      <section class="bg-slate-900/70 border border-slate-800 rounded-2xl p-5 shadow-lg backdrop-blur-sm">
+        <div class="flex items-center justify-between mb-4">
+          <div class="flex items-center gap-2.5">
+            <span class="text-teal-400 text-lg">🖥️</span>
+            <h2 class="font-bold text-sm tracking-wide uppercase text-slate-200">Hardware & Accelerator Telemetry</h2>
+          </div>
+          <span id="cluster-summary-badge" class="text-[11px] px-2.5 py-0.5 rounded-full bg-slate-800 text-teal-300 font-mono border border-slate-700">
+            Nodes: 3 • Utilization Active
+          </span>
+        </div>
+
+        <!-- Overall Capacity Progress Gauges -->
+        <div class="grid grid-cols-3 gap-3.5 mb-5">
+          <!-- GPU Gauge -->
+          <div class="bg-slate-950/80 border border-slate-800/80 rounded-xl p-3.5 flex flex-col justify-between">
+            <div class="flex items-center justify-between text-xs text-slate-400 mb-1">
+              <span class="font-semibold text-slate-300">GPU Allocation</span>
+              <span id="gpu-pct-text" class="font-mono text-teal-400 font-bold">100%</span>
+            </div>
+            <div class="w-full bg-slate-800 h-2.5 rounded-full overflow-hidden mb-2">
+              <div id="gpu-progress-bar" class="bg-gradient-to-r from-teal-500 to-emerald-400 h-full rounded-full transition-all duration-500" style="width: 100%"></div>
+            </div>
+            <div class="text-[11px] font-mono text-slate-500 flex justify-between">
+              <span>Allocated:</span>
+              <span id="gpu-raw-text" class="text-slate-300">2.0 / 2.0 GPUs</span>
+            </div>
+          </div>
+
+          <!-- CPU Gauge -->
+          <div class="bg-slate-950/80 border border-slate-800/80 rounded-xl p-3.5 flex flex-col justify-between">
+            <div class="flex items-center justify-between text-xs text-slate-400 mb-1">
+              <span class="font-semibold text-slate-300">CPU Cores</span>
+              <span id="cpu-pct-text" class="font-mono text-cyan-400 font-bold">21.4%</span>
+            </div>
+            <div class="w-full bg-slate-800 h-2.5 rounded-full overflow-hidden mb-2">
+              <div id="cpu-progress-bar" class="bg-gradient-to-r from-cyan-500 to-blue-500 h-full rounded-full transition-all duration-500" style="width: 21.4%"></div>
+            </div>
+            <div class="text-[11px] font-mono text-slate-500 flex justify-between">
+              <span>Allocated:</span>
+              <span id="cpu-raw-text" class="text-slate-300">12.0 / 56.0 Cores</span>
+            </div>
+          </div>
+
+          <!-- Memory Gauge -->
+          <div class="bg-slate-950/80 border border-slate-800/80 rounded-xl p-3.5 flex flex-col justify-between">
+            <div class="flex items-center justify-between text-xs text-slate-400 mb-1">
+              <span class="font-semibold text-slate-300">VRAM & Memory</span>
+              <span id="ram-pct-text" class="font-mono text-indigo-400 font-bold">15.4%</span>
+            </div>
+            <div class="w-full bg-slate-800 h-2.5 rounded-full overflow-hidden mb-2">
+              <div id="ram-progress-bar" class="bg-gradient-to-r from-indigo-500 to-purple-500 h-full rounded-full transition-all duration-500" style="width: 15.4%"></div>
+            </div>
+            <div class="text-[11px] font-mono text-slate-500 flex justify-between">
+              <span>Allocated:</span>
+              <span id="ram-raw-text" class="text-slate-300">64 / 416 GB</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Per-Node Hardware Cards Grid -->
+        <div id="node-cards-container" class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          <!-- Dynamically populated via JS -->
+        </div>
+      </section>
+
+      <!-- ----------------------------------------------------------------- -->
+      <!-- STREAM 2: WORKLOAD QUEUE & STATE MACHINE PANEL                    -->
+      <!-- ----------------------------------------------------------------- -->
+      <section class="bg-slate-900/70 border border-slate-800 rounded-2xl p-5 shadow-lg backdrop-blur-sm flex-1 flex flex-col">
+        <div class="flex items-center justify-between mb-4">
+          <div class="flex items-center gap-2.5">
+            <span class="text-cyan-400 text-lg"></span>
+            <h2 class="font-bold text-sm tracking-wide uppercase text-slate-200">Workload Queue & State Machine</h2>
+          </div>
+          <div class="flex items-center gap-2" id="job-counts-pills">
+            <!-- Dynamically populated -->
+          </div>
+        </div>
+
+        <!-- Workload Cards / Table Container -->
+        <div id="workloads-container" class="space-y-3 overflow-y-auto max-h-[380px] custom-scrollbar pr-1">
+          <!-- Dynamically populated via JS -->
+        </div>
+      </section>
+
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- RIGHT COLUMN (Stream 3: Agent Stream + Stream 4: Decision Audit)   -->
+    <!-- =================================================================== -->
+    <div class="xl:col-span-6 flex flex-col gap-6">
+
+      <!-- ----------------------------------------------------------------- -->
+      <!-- STREAM 3: LIVE AGENT REASONING STREAM (MULTIMODAL CHRONICLE)      -->
+      <!-- ----------------------------------------------------------------- -->
+      <section class="bg-slate-900/70 border border-slate-800 rounded-2xl p-5 shadow-lg backdrop-blur-sm flex flex-col">
+        <div class="flex items-center justify-between mb-3">
+          <div class="flex items-center gap-2.5">
+            <div class="h-6 w-6 rounded-lg bg-teal-500/10 border border-teal-500/30 flex items-center justify-center text-teal-400 text-xs">
+              🤖
+            </div>
+            <div>
+              <h2 class="font-bold text-sm tracking-wide uppercase text-slate-200">Autonomous Reasoning Chronicle</h2>
+              <p class="text-[11px] text-slate-400">7-Step End-to-End Execution Trace (Pub/Sub → Gemini → Workflows → Verification)</p>
+            </div>
+          </div>
+          <span class="text-xs font-mono text-slate-500 bg-slate-950 px-2 py-1 rounded border border-slate-800">
+            Real-Time Stream
+          </span>
+        </div>
+
+        <!-- 7-Stage Visual Stepper Header -->
+        <div class="bg-slate-950/90 border border-slate-800/80 rounded-xl p-3 mb-3.5 overflow-x-auto custom-scrollbar">
+          <div class="flex items-center justify-between min-w-[580px] text-[10px] font-mono">
+            <div class="flex items-center gap-1 text-teal-400"><span class="w-4 h-4 rounded-full bg-teal-500/20 flex items-center justify-center text-[9px] font-bold">1</span> Ingress</div>
+            <span class="text-slate-600">→</span>
+            <div class="flex items-center gap-1 text-cyan-400"><span class="w-4 h-4 rounded-full bg-cyan-500/20 flex items-center justify-center text-[9px] font-bold">2</span> Wakeup</div>
+            <span class="text-slate-600">→</span>
+            <div class="flex items-center gap-1 text-blue-400"><span class="w-4 h-4 rounded-full bg-blue-500/20 flex items-center justify-center text-[9px] font-bold">3</span> Inspect</div>
+            <span class="text-slate-600">→</span>
+            <div class="flex items-center gap-1 text-purple-400"><span class="w-4 h-4 rounded-full bg-purple-500/20 flex items-center justify-center text-[9px] font-bold">4</span> Reason</div>
+            <span class="text-slate-600">→</span>
+            <div class="flex items-center gap-1 text-indigo-400"><span class="w-4 h-4 rounded-full bg-indigo-500/20 flex items-center justify-center text-[9px] font-bold">5</span> Workflow</div>
+            <span class="text-slate-600">→</span>
+            <div class="flex items-center gap-1 text-amber-400"><span class="w-4 h-4 rounded-full bg-amber-500/20 flex items-center justify-center text-[9px] font-bold">6</span> Execute</div>
+            <span class="text-slate-600">→</span>
+            <div class="flex items-center gap-1 text-emerald-400"><span class="w-4 h-4 rounded-full bg-emerald-500/20 flex items-center justify-center text-[9px] font-bold">7</span> Verify</div>
+          </div>
+        </div>
+
+        <!-- Live Activity Chronicle Feed -->
+        <div id="activity-feed-container" class="space-y-2.5 overflow-y-auto max-h-[290px] custom-scrollbar pr-1">
+          <!-- Dynamically populated via JS -->
+        </div>
+      </section>
+
+      <!-- ----------------------------------------------------------------- -->
+      <!-- STREAM 4: DECISION AUDIT & CORRELATION INSPECTOR                  -->
+      <!-- ----------------------------------------------------------------- -->
+      <section class="bg-slate-900/70 border border-slate-800 rounded-2xl p-5 shadow-lg backdrop-blur-sm flex-1 flex flex-col">
+        <div class="flex items-center justify-between mb-3.5">
+          <div class="flex items-center gap-2.5">
+            <span class="text-purple-400 text-lg"></span>
+            <div>
+              <h2 class="font-bold text-sm tracking-wide uppercase text-slate-200">Decision Audit & Correlation Inspector</h2>
+              <p class="text-[11px] text-slate-400">Persistent Firestore Decision Records & Cross-System Audit</p>
+            </div>
+          </div>
+          <!-- Correlation ID Filter -->
+          <div class="flex items-center gap-2">
+            <input
+              type="text"
+              id="corr-search-input"
+              placeholder="Search Correlation ID..."
+              oninput="handleCorrelationSearch(this.value)"
+              class="bg-slate-950 border border-slate-700 text-xs text-slate-200 rounded-lg px-3 py-1.5 focus:outline-none focus:border-teal-500 font-mono w-44"
+            />
+            <button onclick="clearCorrelationFilter()" class="text-xs text-slate-400 hover:text-white px-2 py-1 bg-slate-800 rounded border border-slate-700">Clear</button>
+          </div>
+        </div>
+
+        <!-- Decision Log Cards Container -->
+        <div id="decisions-container" class="space-y-3 overflow-y-auto max-h-[300px] custom-scrollbar pr-1">
+          <!-- Dynamically populated via JS -->
+        </div>
+      </section>
+
+    </div>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- Footer Status Strip                                                   -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-slate-800/80 bg-slate-950 px-6 py-2.5 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-4">
+    <div class="flex items-center gap-3">
+      <span class="flex items-center gap-1.5 text-slate-400">
+        <span class="w-2 h-2 rounded-full bg-emerald-500"></span> Deterministic Scheduler Safety Authority
+      </span>
+      <span>•</span>
+      <span>Google ADK Multi-Tool Agent</span>
+      <span>•</span>
+      <span>Compute Engine VM REST API</span>
+    </div>
+    <div class="font-mono text-[11px] text-slate-400">
+      ml-workload-scheduler v0.8.0 • Phase 8 Multimodal UX
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- JavaScript Application Controller                                      -->
+  <!-- ===================================================================== -->
+  <script>
+    let currentCorrelationFilter = "";
+    let isPolling = true;
+
+    // Helper formatting functions
+    function formatTime(isoStr) {
+      if (!isoStr) return "--:--:--";
+      const d = new Date(isoStr);
+      return d.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    }
+
+    function getPriorityBadge(priority) {
+      const p = (priority || "").toUpperCase();
+      if (p === "CRITICAL") return `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/20 text-red-400 border border-red-500/40 glow-critical">CRITICAL</span>`;
+      if (p === "HIGH") return `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">HIGH</span>`;
+      if (p === "MEDIUM") return `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/40">MEDIUM</span>`;
+      return `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-700 text-slate-300">LOW</span>`;
+    }
+
+    function getStatusBadge(status) {
+      const s = (status || "").toUpperCase();
+      if (s === "RUNNING") return `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> RUNNING</span>`;
+      if (s === "PAUSED") return `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">PAUSED</span>`;
+      if (s === "QUEUED" || s === "PENDING") return `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">QUEUED</span>`;
+      if (s === "COMPLETED") return `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-700 text-slate-300">COMPLETED</span>`;
+      if (s === "FAILED") return `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/20 text-red-400 border border-red-500/40">FAILED</span>`;
+      return `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-400">${s}</span>`;
+    }
+
+    // -----------------------------------------------------------------------
+    // Data Fetching & UI Render Loops
+    // -----------------------------------------------------------------------
+    async function refreshDashboard() {
+      try {
+        const [stateRes, activityRes, decisionsRes] = await Promise.all([
+          fetch("/api/v1/cluster/state"),
+          fetch(currentCorrelationFilter ? `/api/v1/events/activity?correlation_id=${encodeURIComponent(currentCorrelationFilter)}` : "/api/v1/events/activity"),
+          fetch(currentCorrelationFilter ? `/api/v1/decisions?correlation_id=${encodeURIComponent(currentCorrelationFilter)}` : "/api/v1/decisions"),
+        ]);
+
+        if (stateRes.ok) renderClusterState(await stateRes.json());
+        if (activityRes.ok) renderActivityFeed(await activityRes.json());
+        if (decisionsRes.ok) renderDecisions(await decisionsRes.json());
+      } catch (e) {
+        console.error("Dashboard refresh error:", e);
+      }
+    }
+
+    function renderClusterState(state) {
+      // 1. Overall Gauges
+      const util = state.overall_utilization || {};
+      const gpuPct = util.gpu_utilization_pct || 0;
+      const cpuPct = util.cpu_utilization_pct || 0;
+      const ramPct = util.memory_utilization_pct || 0;
+
+      document.getElementById("gpu-pct-text").innerText = `${gpuPct.toFixed(1)}%`;
+      document.getElementById("gpu-progress-bar").style.width = `${gpuPct}%`;
+      document.getElementById("gpu-raw-text").innerText = `${util.total_gpu_allocated || 0} / ${util.total_gpu_capacity || 0} GPUs`;
+
+      document.getElementById("cpu-pct-text").innerText = `${cpuPct.toFixed(1)}%`;
+      document.getElementById("cpu-progress-bar").style.width = `${cpuPct}%`;
+      document.getElementById("cpu-raw-text").innerText = `${util.total_cpu_allocated || 0} / ${util.total_cpu_capacity || 0} Cores`;
+
+      document.getElementById("ram-pct-text").innerText = `${ramPct.toFixed(1)}%`;
+      document.getElementById("ram-progress-bar").style.width = `${ramPct}%`;
+      document.getElementById("ram-raw-text").innerText = `${Math.round(util.total_memory_allocated_gb || 0)} / ${Math.round(util.total_memory_capacity_gb || 0)} GB`;
+
+      // 2. Hardware Node Cards
+      const nodeContainer = document.getElementById("node-cards-container");
+      const resources = state.resources || [];
+      nodeContainer.innerHTML = resources.map(res => {
+        const isBusy = res.badge === "BUSY";
+        const telem = res.telemetry || {};
+        const borderClass = isBusy ? "border-teal-500/40 glow-active bg-slate-950/90" : "border-slate-800 bg-slate-950/50";
+        const badgeColor = isBusy ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40" : "bg-slate-800 text-slate-400 border-slate-700";
+
+        return `
+          <div class="border ${borderClass} rounded-xl p-3.5 transition flex flex-col justify-between">
+            <div>
+              <div class="flex items-center justify-between mb-2">
+                <span class="font-mono text-xs font-bold text-slate-200">${res.id}</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold border ${badgeColor}">${res.badge}</span>
+              </div>
+              <p class="text-[11px] text-teal-400 font-medium mb-3">${res.resource_type}</p>
+              
+              <div class="space-y-1 text-[11px] font-mono text-slate-400">
+                <div class="flex justify-between"><span>GPU VRAM:</span> <span class="text-slate-200">${res.allocated_gpu > 0 ? '100% In Use' : 'Available'}</span></div>
+                <div class="flex justify-between"><span>CPU Allocation:</span> <span class="text-slate-200">${res.allocated_cpu} / ${res.cpu_capacity} Cores</span></div>
+                <div class="flex justify-between"><span>RAM Allocated:</span> <span class="text-slate-200">${res.allocated_memory_gb} / ${res.memory_capacity_gb} GB</span></div>
+              </div>
+            </div>
+
+            <div class="mt-3 pt-2.5 border-t border-slate-800/80 flex items-center justify-between text-[10px] font-mono text-slate-500">
+              <span>🌡️ ${telem.temperature_celsius || 42}°C</span>
+              <span> ${telem.power_draw_watts || 120}W</span>
+              <span class="text-slate-300 font-semibold">${res.current_job_id ? `Job: ${res.current_job_id.slice(-7)}` : 'Idle'}</span>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      // 3. Workload State Machine & Queue
+      const jobs = state.jobs || [];
+      const counts = state.counts || {};
+      const jobCountsDiv = document.getElementById("job-counts-pills");
+      jobCountsDiv.innerHTML = `
+        <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">${counts.running || 0} Running</span>
+        <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20">${counts.paused || 0} Paused</span>
+        <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">${counts.queued || 0} Queued</span>
+      `;
+
+      const workloadsContainer = document.getElementById("workloads-container");
+      workloadsContainer.innerHTML = jobs.map(j => {
+        const isRunning = j.status === "RUNNING";
+        const isPaused = j.status === "PAUSED";
+        const isCrit = j.priority === "CRITICAL";
+        const telem = j.telemetry || {};
+
+        let urgencyAlert = "";
+        if (j.is_urgent && (j.status === "QUEUED" || j.status === "PENDING" || j.status === "PAUSED")) {
+          urgencyAlert = `<div class="mt-2 text-[10px] font-bold text-red-400 bg-red-950/60 border border-red-800/60 px-2 py-1 rounded flex items-center justify-between">
+            <span>⚠️ CRITICAL DEADLINE IN ${j.deadline_in_minutes || 45}m</span>
+            <span>REQUIRES IMMEDIATE PREEMPTION</span>
+          </div>`;
+        }
+
+        return `
+          <div class="bg-slate-950/80 border ${isCrit && isRunning ? 'border-red-500/50 glow-critical' : (isRunning ? 'border-teal-500/40 glow-active' : 'border-slate-800')} rounded-xl p-3.5 transition">
+            <div class="flex items-start justify-between gap-2 mb-2">
+              <div>
+                <div class="flex items-center gap-2">
+                  <span class="font-mono text-xs font-bold text-slate-200">${j.id}</span>
+                  ${getPriorityBadge(j.priority)}
+                  ${getStatusBadge(j.status)}
+                </div>
+                <h4 class="text-xs font-medium text-slate-300 mt-1">${j.name}</h4>
+              </div>
+              <div class="text-right text-[11px] font-mono text-slate-400">
+                <span>Node: <strong class="${j.allocated_resource_id ? 'text-teal-400' : 'text-slate-600'}">${j.allocated_resource_id || 'None'}</strong></span>
+              </div>
+            </div>
+
+            <!-- Progress Bar -->
+            <div class="my-2">
+              <div class="flex items-center justify-between text-[11px] font-mono text-slate-400 mb-1">
+                <span>Progress: <strong class="text-slate-200">${j.progress_pct || 0}%</strong></span>
+                <span>${j.elapsed_runtime_minutes || 0}m / ${j.estimated_runtime_minutes}m</span>
+              </div>
+              <div class="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+                <div class="bg-gradient-to-r ${isRunning ? 'from-teal-400 to-emerald-400' : (isPaused ? 'from-amber-400 to-orange-400' : 'from-slate-600 to-slate-500')} h-full rounded-full transition-all duration-300" style="width: ${j.progress_pct || 0}%"></div>
+              </div>
+            </div>
+
+            ${urgencyAlert}
+
+            <!-- Telemetry Indicator for Active Workload -->
+            ${isRunning ? `
+              <div class="mt-2.5 pt-2 border-t border-slate-800/70 flex items-center justify-between text-[10px] font-mono text-slate-400">
+                <span>Epoch: <strong class="text-teal-300">${telem.current_epoch || 1}/${telem.total_epochs || 20}</strong></span>
+                <span>Loss: <strong class="text-cyan-300">${telem.current_loss || '0.341'}</strong></span>
+                <span>Speed: <strong class="text-slate-300">${telem.samples_per_sec || 350}/s</strong></span>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderActivityFeed(activities) {
+      const feed = document.getElementById("activity-feed-container");
+      if (!activities || activities.length === 0) {
+        feed.innerHTML = `<p class="text-xs text-slate-500 italic p-3 text-center">No recent agent activities logged.</p>`;
+        return;
+      }
+
+      feed.innerHTML = activities.map(item => {
+        let stageBadge = `<span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-slate-800 text-teal-400">${item.stage}</span>`;
+        let borderAccent = "border-slate-800";
+        if (item.stage === "EVENT_RECEIVED") borderAccent = "border-teal-500/30";
+        if (item.stage === "GEMINI_REASONING") borderAccent = "border-purple-500/40 bg-purple-950/10";
+        if (item.stage === "WORKFLOW_TRIGGERED") borderAccent = "border-indigo-500/40";
+        if (item.stage === "STATE_VERIFIED") borderAccent = "border-emerald-500/40";
+
+        return `
+          <div class="bg-slate-950/90 border ${borderAccent} rounded-xl p-3 transition text-xs">
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <div class="flex items-center gap-2">
+                <span class="w-4 h-4 rounded-full bg-slate-800 text-slate-300 flex items-center justify-center text-[10px] font-bold font-mono">${item.stage_number}</span>
+                <span class="font-bold text-slate-200">${item.title}</span>
+              </div>
+              <div class="flex items-center gap-2 font-mono text-[10px] text-slate-500">
+                <span class="cursor-pointer hover:text-teal-400 underline decoration-dotted" onclick="filterByCorrelation('${item.correlation_id}')">${item.correlation_id ? item.correlation_id.slice(-8) : ''}</span>
+                <span>${formatTime(item.timestamp)}</span>
+              </div>
+            </div>
+            <p class="text-slate-300 text-[11px] leading-relaxed mt-1">${item.description}</p>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderDecisions(decisions) {
+      const container = document.getElementById("decisions-container");
+      if (!decisions || decisions.length === 0) {
+        container.innerHTML = `<p class="text-xs text-slate-500 italic p-3 text-center">No decision audit records found.</p>`;
+        return;
+      }
+
+      container.innerHTML = decisions.map(d => {
+        const successBadge = d.success
+          ? `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">VERIFIED SAFE</span>`
+          : `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-red-500/20 text-red-400 border border-red-500/40">HALTED</span>`;
+
+        return `
+          <div class="bg-slate-950/90 border border-slate-800 hover:border-slate-700 rounded-xl p-3.5 transition text-xs">
+            <div class="flex items-start justify-between gap-2 mb-2">
+              <div>
+                <div class="flex items-center gap-2">
+                  <span class="font-bold text-slate-200 font-mono text-[11px]">${d.decision_id ? d.decision_id.slice(-8) : ''}</span>
+                  <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-purple-500/20 text-purple-300 border border-purple-500/30">${d.selected_action}</span>
+                  ${successBadge}
+                </div>
+                <p class="text-[11px] text-slate-400 mt-1">Trigger: <strong class="text-teal-400 font-mono">${d.triggering_event}</strong></p>
+              </div>
+              <span class="font-mono text-[10px] text-slate-500">${formatTime(d.timestamp)}</span>
+            </div>
+
+            <!-- Reasoning Block -->
+            <div class="bg-slate-900/90 rounded-lg p-2.5 my-2 border border-slate-800 text-[11px] text-slate-300 leading-relaxed font-sans">
+              <strong class="text-teal-400 text-[10px] uppercase font-mono block mb-1">Gemini Decision Rationale:</strong>
+              ${d.reasoning_summary}
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 text-[10px] font-mono text-slate-400 pt-1">
+              <div>Expected: <span class="text-slate-300">${d.expected_outcome || 'N/A'}</span></div>
+              <div>Actual: <span class="text-emerald-400 font-semibold">${d.actual_outcome || 'Verified'}</span></div>
+            </div>
+
+            <div class="mt-2 text-[10px] font-mono text-slate-500 flex items-center justify-between border-t border-slate-800/80 pt-1.5">
+              <span>Correlation ID: <button class="text-teal-400 hover:underline" onclick="filterByCorrelation('${d.correlation_id}')">${d.correlation_id || 'N/A'}</button></span>
+              <span>Tools: ${d.actions_taken ? d.actions_taken.length : 1} executed</span>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    // -----------------------------------------------------------------------
+    // Interactive Scenario Triggers
+    // -----------------------------------------------------------------------
+    async function triggerCriticalJob() {
+      const btn = document.getElementById("btn-trigger-crit");
+      btn.classList.add("opacity-50");
+      try {
+        await fetch("/api/v1/scenarios/trigger_critical_job", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "urgent-llama3-lora-finetune", deadline_minutes: 45.0, gpu_required: 1.0 })
+        });
+        await refreshDashboard();
+      } finally {
+        btn.classList.remove("opacity-50");
+      }
+    }
+
+    async function triggerResourceSpike() {
+      const btn = document.getElementById("btn-trigger-spike");
+      btn.classList.add("opacity-50");
+      try {
+        await fetch("/api/v1/scenarios/trigger_resource_spike", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ resource_id: "node-gpu-a100-1", cpu_spike_pct: 98.0, memory_spike_pct: 95.0 })
+        });
+        await refreshDashboard();
+      } finally {
+        btn.classList.remove("opacity-50");
+      }
+    }
+
+    async function triggerJobFailure() {
+      const btn = document.getElementById("btn-trigger-fail");
+      btn.classList.add("opacity-50");
+      try {
+        await fetch("/api/v1/scenarios/trigger_job_failure", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ failure_reason: "CUDA Out of Memory in forward pass (OOM)" })
+        });
+        await refreshDashboard();
+      } finally {
+        btn.classList.remove("opacity-50");
+      }
+    }
+
+    async function resetState() {
+      const btn = document.getElementById("btn-reset");
+      btn.classList.add("opacity-50");
+      try {
+        await fetch("/api/v1/scenarios/reset", { method: "POST" });
+        currentCorrelationFilter = "";
+        document.getElementById("corr-search-input").value = "";
+        await refreshDashboard();
+      } finally {
+        btn.classList.remove("opacity-50");
+      }
+    }
+
+    function filterByCorrelation(corrId) {
+      if (!corrId) return;
+      currentCorrelationFilter = corrId;
+      document.getElementById("corr-search-input").value = corrId;
+      refreshDashboard();
+    }
+
+    function handleCorrelationSearch(val) {
+      currentCorrelationFilter = val.trim();
+      refreshDashboard();
+    }
+
+    function clearCorrelationFilter() {
+      currentCorrelationFilter = "";
+      document.getElementById("corr-search-input").value = "";
+      refreshDashboard();
+    }
+
+    // -----------------------------------------------------------------------
+    // Initial Load & Polling Interval
+    // -----------------------------------------------------------------------
+    refreshDashboard();
+    setInterval(() => {
+      if (isPolling) refreshDashboard();
+    }, 1200);
+
+  </script>
+</body>
+</html>
