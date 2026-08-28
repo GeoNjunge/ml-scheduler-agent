@@ -1,0 +1,46 @@
+"""Factory module for creating cluster backend instances."""
+
+from __future__ import annotations
+
+import os
+from typing import Any, Optional, Union
+
+from .backend import ClusterBackend
+from ..compute_engine.compute_engine_adapter import ComputeEngineAdapter
+from ..simulator.simulator import ClusterSimulator
+
+
+def get_backend(
+    backend_type: Optional[str] = None,
+    base_url: Optional[str] = None,
+    auth_token: Optional[str] = None,
+    app: Optional[Any] = None,
+    **kwargs: Any,
+) -> ClusterBackend:
+    """Instantiate and return the configured compute cluster backend.
+
+    Supports:
+    - "simulator" / "sim" -> ClusterSimulator (local deterministic simulator)
+    - "gcp_vm" / "compute_engine" / "vm" -> ComputeEngineAdapter (Compute Engine VM REST adapter)
+
+    Defaults to reading environment variable `WORKLOAD_BACKEND` ("simulator" by default).
+    """
+    selected = backend_type or os.getenv("WORKLOAD_BACKEND", "simulator")
+    selected_norm = selected.strip().lower()
+
+    if selected_norm in ("simulator", "sim", "local"):
+        return ClusterSimulator(**kwargs)
+
+    elif selected_norm in ("gcp_vm", "compute_engine", "vm", "remote"):
+        vm_url = base_url or os.getenv("COMPUTE_ENGINE_VM_URL", "http://127.0.0.1:8080")
+        vm_token = auth_token or os.getenv("COMPUTE_ENGINE_VM_TOKEN")
+        return ComputeEngineAdapter(
+            base_url=vm_url,
+            auth_token=vm_token,
+            app=app,
+            **kwargs,
+        )
+
+    raise ValueError(
+        f"Unknown backend type '{selected}'. Supported backends: 'simulator', 'gcp_vm'."
+    )
