@@ -255,20 +255,60 @@ def create_dashboard_app(
         )
 
     # -------------------------------------------------------------------------
-    # Single-Page Frontend HTML UI
+    # Single-Page Frontend HTML UI & Static File Mounts
     # -------------------------------------------------------------------------
 
-    static_dir = Path(__file__).parent / "static"
-    index_file = static_dir / "index.html"
+    def _resolve_index_html_path() -> Optional[Path]:
+        """Dynamically resolve the absolute path to index.html across local and container environments."""
+        candidate_paths = [
+            Path(__file__).resolve().parent / "static" / "index.html",
+            Path("/app/static/index.html"),
+            Path.cwd() / "static" / "index.html",
+            Path("/app/src/scheduler/dashboard/static/index.html"),
+            Path.cwd() / "src" / "scheduler" / "dashboard" / "static" / "index.html",
+            Path(__file__).parent / "static" / "index.html",
+        ]
+        for p in candidate_paths:
+            try:
+                if p.is_file():
+                    return p
+            except Exception:
+                continue
+        return None
+
+    def _resolve_static_directory() -> Optional[Path]:
+        """Dynamically resolve the directory containing static assets."""
+        candidate_dirs = [
+            Path(__file__).resolve().parent / "static",
+            Path("/app/static"),
+            Path.cwd() / "static",
+            Path("/app/src/scheduler/dashboard/static"),
+            Path.cwd() / "src" / "scheduler" / "dashboard" / "static",
+            Path(__file__).parent / "static",
+        ]
+        for d in candidate_dirs:
+            try:
+                if d.is_dir():
+                    return d
+            except Exception:
+                continue
+        return None
 
     @app.get("/", response_class=HTMLResponse, tags=["Dashboard UI"])
     def get_dashboard_ui() -> HTMLResponse:
         """Serve the single-page Multimodal Observability Dashboard UI."""
-        if index_file.exists():
-            return HTMLResponse(content=index_file.read_text(encoding="utf-8"))
+        resolved_index = _resolve_index_html_path()
+        if resolved_index and resolved_index.is_file():
+            try:
+                return HTMLResponse(content=resolved_index.read_text(encoding="utf-8"))
+            except Exception as err:
+                logger.error(f"Failed to read index.html from {resolved_index}: {err}")
+        logger.warning("index.html could not be located on filesystem; returning fallback HTML.")
         return HTMLResponse(content="<h1>Autonomous ML Scheduler Dashboard</h1><p>UI loading...</p>")
 
-    if static_dir.exists():
-        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+    resolved_static_dir = _resolve_static_directory()
+    if resolved_static_dir and resolved_static_dir.is_dir():
+        app.mount("/static", StaticFiles(directory=str(resolved_static_dir), html=True), name="static")
 
     return app
+

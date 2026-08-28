@@ -259,3 +259,35 @@ def test_reset_cluster_state_scenario(dashboard_client):
     # Confirm low-priority job is back on A100 GPU
     a100 = [r for r in state["resources"] if r["id"] == "node-gpu-a100-1"][0]
     assert a100["current_job_id"] == "job-batch-embed-001"
+
+
+def test_sse_stream_route_aliases(dashboard_manager):
+    """Verify all SSE stream route aliases are properly registered in the FastAPI app."""
+    app = create_dashboard_app(state_manager=dashboard_manager)
+    registered_paths = [route.path for route in app.routes]
+
+    for alias in ["/api/v1/stream/events", "/api/v1/events/stream", "/events/stream"]:
+        assert alias in registered_paths
+
+
+def test_dashboard_ui_fallback_when_file_missing(monkeypatch, dashboard_manager):
+    """Verify GET / returns fallback HTML string when index.html cannot be located."""
+    from pathlib import Path
+
+    app = create_dashboard_app(state_manager=dashboard_manager)
+    client = TestClient(app)
+
+    orig_is_file = Path.is_file
+
+    def mock_is_file(self):
+        if "index.html" in str(self):
+            return False
+        return orig_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", mock_is_file)
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "Autonomous ML Scheduler Dashboard" in response.text
+    assert "UI loading..." in response.text
+
+

@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY pyproject.toml README.md ./
 COPY src/ ./src/
 
-# Install dependencies into site-packages
+# Install dependencies into site-packages (including package-data templates & static files)
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
     pip install --no-cache-dir .
 
@@ -34,9 +34,11 @@ RUN groupadd -g 10001 appgroup && \
 COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
 
-# Copy application source code and entrypoints
+# Copy application source code, entrypoints, and static assets
 COPY pyproject.toml README.md run_dashboard.py ./
 COPY src/ ./src/
+COPY src/scheduler/dashboard/static/ ./static/
+COPY src/scheduler/dashboard/static/ /app/src/scheduler/dashboard/static/
 
 # Configure permissions for non-root execution
 RUN chown -R appuser:appgroup /app
@@ -47,7 +49,8 @@ ENV PYTHONUNBUFFERED=1 \
     PORT=8000 \
     HOST=0.0.0.0 \
     WORKLOAD_BACKEND=simulator \
-    USE_MOCK_CLOUD_SERVICES=true
+    USE_MOCK_CLOUD_SERVICES=true \
+    PYTHONPATH=/app/src:/app
 
 USER appuser
 

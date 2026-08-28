@@ -1,0 +1,15 @@
+.gcloudignore
+.git
+.gitignore
+.dockerignore
+.pytest_cache
+.venv
+__pycache__/
+*.py[cod]
+.coverage
+htmlcov/
+.DS_Store
+.idea/
+.vscode/
+*.log
+scratch/
