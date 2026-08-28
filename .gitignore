@@ -33,6 +33,7 @@ htmlcov/
 # Environment & Secrets
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 service-account-key.json

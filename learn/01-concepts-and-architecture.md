@@ -145,6 +145,79 @@ Below is the complete architectural data flow of the Autonomous ML Workload Sche
 
 ---
 
+### Sequence Diagram A: High-Priority Job Reschedule Flow
+
+The sequence diagram below traces how an asynchronous high-priority workload submission triggers an end-to-end cognitive reasoning, safety validation, multi-step orchestration, and real-time dashboard update:
+
+```
+Pub/Sub Ingress      Idempotent Processor   ADK Agent (Gemini)   Control Plane (Auth)  Cloud Workflows   Backend (VM/Sim)  Firestore Memory   SSE Dashboard
+      │                       │                     │                     │                   │                 │                 │                 │
+      │── 1. JOB_SUBMITTED ──>│                     │                     │                   │                 │                 │                 │
+      │   (corr-1234, CRIT)   │                     │                     │                   │                 │                 │                 │
+      │                       │── 2. Deduplicate ──>│                     │                   │                 │                 │                 │
+      │                       │   (Window Hash Check)                     │                   │                 │                 │                 │
+      │                       │                     │                     │                   │                 │                 │── Stage 1 ────->│
+      │                       │                     │── 3. Wakeup Agent ─>│                   │                 │                 │   [EVENT_RCVD]  │
+      │                       │                     │                     │                   │                 │                 │                 │
+      │                       │                     │── 4. inspect_state >│                   │                 │                 │── Stage 3 ────->│
+      │                       │                     │<─ cluster status ───│                   │                 │                 │   [INSPECTING]  │
+      │                       │                     │                     │                   │                 │                 │                 │
+      │                       │                     │── 5. Reason & Plan  │                   │                 │                 │── Stage 4 ────->│
+      │                       │                     │   (Preempt Batch)   │                   │                 │                 │   [REASONING]   │
+      │                       │                     │                     │                   │                 │                 │                 │
+      │                       │                     │── 6. Execute Workflow ─────────────────>│                 │                 │── Stage 5 ────->│
+      │                       │                     │   (multi-step-reschedule)               │                 │                 │   [WORKFLOW]    │
+      │                       │                     │                     │                   │                 │                 │                 │
+      │                       │                     │                     │<─ 7. Validate ────│                 │                 │                 │
+      │                       │                     │                     │   (Safety Check)  │                 │                 │                 │
+      │                       │                     │                     │── 8. Approved ───>│                 │                 │                 │
+      │                       │                     │                     │                   │── 9. pause_job ─>│                │                 │
+      │                       │                     │                     │                   │   (SIGSTOP/evict)│                │                 │
+      │                       │                     │                     │                   │── 10. start_job >│                │                 │
+      │                       │                     │                     │                   │   (Alloc GPU)   │                 │                 │
+      │                       │                     │                     │                   │                 │                 │── Stage 6 ────->│
+      │                       │                     │                     │                   │                 │                 │   [EXECUTED]    │
+      │                       │                     │                     │                   │                 │                 │                 │
+      │                       │                     │                     │<─ 11. verify ─────│                 │                 │                 │
+      │                       │                     │                     │   (Invariants OK) │                 │                 │                 │
+      │                       │                     │                     │                   │── 12. Record Decision ───────────>│── Stage 7 ────->│
+      │                       │                     │                     │                   │   (Audit Snapshot & Diff)         │   [VERIFIED]    │
+      │                       │                     │                     │                   │                 │                 │                 │
+      │                       │                     │<─ 13. Result ───────────────────────────│                 │                 │── Push SSE ────>│
+      │                       │                     │   (Success Status)                      │                 │                 │   (All 4 Streams│
+      │                       │                     │                     │                   │                 │                 │    Updated)     │
+```
+
+---
+
+### Sequence Diagram B: Audit & Telemetry Inspection Loop
+
+The sequence diagram below traces how live hardware telemetry and historical decision audit diffs are fetched and synchronized to the browser console:
+
+```
+Operator / Browser UI        FastAPI Dashboard (Cloud Run)        Backend Adapter (VM / Sim)        Firestore Memory
+        │                                  │                                  │                            │
+        │── 1. Connect EventSource ───────>│                                  │                            │
+        │   (/api/v1/stream/events)        │                                  │                            │
+        │                                  │── 2. Poll Node Telemetry ───────>│                            │
+        │                                  │   (VRAM, CPU, Loss, Temp)        │                            │
+        │                                  │<─ 3. Telemetry Stream ───────────│                            │
+        │                                  │                                  │                            │
+        │<─ 4. Stream 1 & 2 SSE Update ────│                                  │                            │
+        │   (Hardware Gauges & Workloads)  │                                  │                            │
+        │                                  │                                  │                            │
+        │── 5. Query Audit by Correlation >│                                  │                            │
+        │   (/api/v1/decisions?corr=123)   │                                  │                            │
+        │                                  │── 6. Fetch Immutable Record ─────────────────────────────────>│
+        │                                  │   (Trigger, Reason, Diff)                                     │
+        │                                  │<─ 7. Return Sanitized Audit Doc ──────────────────────────────│
+        │                                  │                                  │                            │
+        │<─ 8. Stream 4 UI Render ─────────│                                  │                            │
+        │   (Before/After Cluster Diffs)   │                                  │                            │
+```
+
+---
+
 ## 4. Component-by-Component Breakdown
 
 ### a. Google Agent Development Kit (ADK) & Gemini 2.0
