@@ -1,0 +1,94 @@
+# Google Cloud Workflows Definition: Multi-Step Reschedule & Preemption
+# Orchestrates: Validate -> Check Compatibility -> Pause Conflicting -> Allocate -> Start -> Verify -> Record
+
+main:
+  params: [args]
+  steps:
+    - init_context:
+        assign:
+          - correlation_id: ${default(args.correlation_id, "default-corr-id")}
+          - target_job_id: ${args.target_job_id}
+          - target_resource_id: ${args.target_resource_id}
+          - preempt_job_id: ${default(args.preempt_job_id, null)}
+          - step_results: {}
+
+    - step1_validate_parameters:
+        call: http.post
+        args:
+          url: ${args.service_url + "/api/v1/workflows/validate-parameters"}
+          body:
+            target_job_id: ${target_job_id}
+            target_resource_id: ${target_resource_id}
+            preempt_job_id: ${preempt_job_id}
+            correlation_id: ${correlation_id}
+        result: step1_res
+
+    - step2_validate_compatibility:
+        call: http.post
+        args:
+          url: ${args.service_url + "/api/v1/workflows/validate-compatibility"}
+          body:
+            target_job_id: ${target_job_id}
+            target_resource_id: ${target_resource_id}
+            correlation_id: ${correlation_id}
+        result: step2_res
+
+    - step3_pause_conflicting_workload:
+        switch:
+          - condition: ${preempt_job_id != null}
+            call: http.post
+            args:
+              url: ${args.service_url + "/api/v1/workflows/pause-job"}
+              body:
+                job_id: ${preempt_job_id}
+                correlation_id: ${correlation_id}
+            result: step3_res
+
+    - step4_allocate_capacity:
+        call: http.post
+        args:
+          url: ${args.service_url + "/api/v1/workflows/allocate-resource"}
+          body:
+            target_job_id: ${target_job_id}
+            target_resource_id: ${target_resource_id}
+            correlation_id: ${correlation_id}
+        result: step4_res
+
+    - step5_start_target_workload:
+        call: http.post
+        args:
+          url: ${args.service_url + "/api/v1/workflows/start-job"}
+          body:
+            target_job_id: ${target_job_id}
+            target_resource_id: ${target_resource_id}
+            correlation_id: ${correlation_id}
+        result: step5_res
+
+    - step6_verify_invariants:
+        call: http.post
+        args:
+          url: ${args.service_url + "/api/v1/workflows/verify-invariants"}
+          body:
+            job_id: ${target_job_id}
+            correlation_id: ${correlation_id}
+        result: step6_res
+
+    - step7_record_decision:
+        call: http.post
+        args:
+          url: ${args.service_url + "/api/v1/workflows/record-audit"}
+          body:
+            target_job_id: ${target_job_id}
+            target_resource_id: ${target_resource_id}
+            preempt_job_id: ${preempt_job_id}
+            correlation_id: ${correlation_id}
+            status: "SUCCESS"
+        result: step7_res
+
+    - return_result:
+        return:
+          status: "SUCCESS"
+          correlation_id: ${correlation_id}
+          target_job_id: ${target_job_id}
+          target_resource_id: ${target_resource_id}
+          preempt_job_id: ${preempt_job_id}

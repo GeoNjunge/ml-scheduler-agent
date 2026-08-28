@@ -1,0 +1,79 @@
+# Google Cloud Workflows Definition: Failure Recovery Workflow
+# Orchestrates: Inspect Failure -> Find Alternative Resource -> Select Recovery Action -> Execute -> Verify -> Record
+
+main:
+  params: [args]
+  steps:
+    - init_context:
+        assign:
+          - correlation_id: ${default(args.correlation_id, "default-corr-id")}
+          - failed_job_id: ${args.failed_job_id}
+          - target_resource_id: ${default(args.target_resource_id, null)}
+
+    - step1_inspect_failure_details:
+        call: http.post
+        args:
+          url: ${args.service_url + "/api/v1/workflows/inspect-failure"}
+          body:
+            job_id: ${failed_job_id}
+            correlation_id: ${correlation_id}
+        result: step1_res
+
+    - step2_inspect_alternative_resources:
+        call: http.post
+        args:
+          url: ${args.service_url + "/api/v1/workflows/find-alternative-resource"}
+          body:
+            job_id: ${failed_job_id}
+            preferred_resource_id: ${target_resource_id}
+            correlation_id: ${correlation_id}
+        result: step2_res
+
+    - step3_select_recovery_action:
+        call: http.post
+        args:
+          url: ${args.service_url + "/api/v1/workflows/select-recovery-action"}
+          body:
+            job_id: ${failed_job_id}
+            resource_id: ${step2_res.body.selected_resource_id}
+            correlation_id: ${correlation_id}
+        result: step3_res
+
+    - step4_execute_recovery_action:
+        call: http.post
+        args:
+          url: ${args.service_url + "/api/v1/workflows/execute-recovery"}
+          body:
+            job_id: ${failed_job_id}
+            action: ${step3_res.body.action}
+            resource_id: ${step2_res.body.selected_resource_id}
+            correlation_id: ${correlation_id}
+        result: step4_res
+
+    - step5_verify_recovered_state:
+        call: http.post
+        args:
+          url: ${args.service_url + "/api/v1/workflows/verify-invariants"}
+          body:
+            job_id: ${failed_job_id}
+            correlation_id: ${correlation_id}
+        result: step5_res
+
+    - step6_record_recovery_outcome:
+        call: http.post
+        args:
+          url: ${args.service_url + "/api/v1/workflows/record-audit"}
+          body:
+            target_job_id: ${failed_job_id}
+            target_resource_id: ${step2_res.body.selected_resource_id}
+            correlation_id: ${correlation_id}
+            status: ${step5_res.body.status}
+        result: step6_res
+
+    - return_result:
+        return:
+          status: "SUCCESS"
+          correlation_id: ${correlation_id}
+          failed_job_id: ${failed_job_id}
+          recovered_resource_id: ${step2_res.body.selected_resource_id}
+          recovery_action: ${step3_res.body.action}
