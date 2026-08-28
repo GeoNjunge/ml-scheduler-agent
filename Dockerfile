@@ -13,10 +13,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy packaging configuration
-COPY pyproject.toml .
+# Copy packaging configuration, documentation, and source code needed for wheel build
+COPY pyproject.toml README.md ./
+COPY src/ ./src/
 
-# Install dependencies into wheel cache
+# Install dependencies into site-packages
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
     pip install --no-cache-dir .
 
@@ -33,12 +34,9 @@ RUN groupadd -g 10001 appgroup && \
 COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
 
-# Copy application source code
-COPY pyproject.toml run_dashboard.py ./
+# Copy application source code and entrypoints
+COPY pyproject.toml README.md run_dashboard.py ./
 COPY src/ ./src/
-
-# Install the application in editable/packaged mode
-RUN pip install --no-cache-dir --no-deps -e .
 
 # Configure permissions for non-root execution
 RUN chown -R appuser:appgroup /app
