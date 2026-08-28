@@ -1,0 +1,54 @@
+version: '3.8'
+
+services:
+  # Main Cloud Run Autonomous Scheduler & Multimodal Dashboard Service
+  scheduler-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ml-scheduler-service:latest
+    container_name: ml-scheduler-service
+    ports:
+      - "8000:8000"
+    environment:
+      - PORT=8000
+      - HOST=0.0.0.0
+      - GCP_PROJECT_ID=ml-scheduler-demo-project
+      - GCP_REGION=us-central1
+      - PUBSUB_TOPIC_ID=ml-scheduler-events
+      - PUBSUB_SUBSCRIPTION_ID=ml-scheduler-events-sub
+      - FIRESTORE_DATABASE_ID=(default)
+      - WORKLOAD_BACKEND=gcp_vm
+      - GCP_VM_BASE_URL=http://vm-node-daemon:8080
+      - USE_MOCK_CLOUD_SERVICES=true
+      - GEMINI_MODEL=gemini-2.0-flash
+    depends_on:
+      - vm-node-daemon
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  # Compute Engine VM Node Daemon Simulator Target
+  vm-node-daemon:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ml-scheduler-vm-daemon:latest
+    container_name: ml-scheduler-vm-daemon
+    ports:
+      - "8080:8080"
+    command: ["python3", "-m", "scheduler.compute_engine.daemon", "--port", "8080", "--host", "0.0.0.0"]
+    environment:
+      - PORT=8080
+      - HOST=0.0.0.0
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s

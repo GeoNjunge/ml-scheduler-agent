@@ -1,0 +1,261 @@
+"""Comprehensive tests for Phase 8 Observability Dashboard & Multimodal UX Engine."""
+
+from datetime import datetime, timezone
+import pytest
+from starlette.testclient import TestClient
+
+from scheduler.dashboard.app import create_dashboard_app
+from scheduler.dashboard.state_manager import ActivityItem, ActivityStage, DashboardStateManager
+from scheduler.domain.enums import JobPriority, JobStatus, ResourceStatus
+from scheduler.storage.in_memory_adapter import InMemoryStorageRepository
+
+
+@pytest.fixture
+def dashboard_manager():
+    """Fixture providing an isolated DashboardStateManager."""
+    return DashboardStateManager()
+
+
+@pytest.fixture
+def dashboard_client(dashboard_manager):
+    """Fixture providing a TestClient configured with isolated DashboardStateManager."""
+    app = create_dashboard_app(state_manager=dashboard_manager)
+    return TestClient(app)
+
+
+def test_health_check_endpoint(dashboard_client):
+    """Verify GET /health returns service status and version."""
+    response = dashboard_client.get("/health")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "healthy"
+    assert data["service"] == "ml-workload-scheduler-observability"
+    assert "version" in data
+
+
+def test_dashboard_ui_html_rendering(dashboard_client):
+    """Verify GET / serves the single-page HTML interface."""
+    response = dashboard_client.get("/")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "Autonomous ML Workload Scheduler" in response.text
+    assert "Hardware & Accelerator Telemetry" in response.text
+    assert "Autonomous Reasoning Chronicle" in response.text
+
+
+def test_cluster_state_endpoint(dashboard_client):
+    """Verify GET /api/v1/cluster/state returns complete hardware allocations, jobs, and summary."""
+    response = dashboard_client.get("/api/v1/cluster/state")
+    assert response.status_code == 200
+    data = response.json()
+
+    assert "overall_utilization" in data
+    assert "counts" in data
+    assert "resources" in data
+    assert "jobs" in data
+    assert "summary" in data
+
+    # Verify resource enrichments
+    resources = data["resources"]
+    assert len(resources) == 3
+    node_ids = {r["id"] for r in resources}
+    assert "node-gpu-a100-1" in node_ids
+    assert "node-gpu-t4-1" in node_ids
+    assert "node-cpu-highmem-1" in node_ids
+
+    # Check badge and telemetry enrichments
+    for res in resources:
+        assert "badge" in res
+        assert "telemetry" in res
+        assert res["badge"] in ["BUSY", "IDLE", "OFFLINE", "MAINTENANCE"]
+
+
+def test_resources_and_telemetry_endpoints(dashboard_client):
+    """Verify GET /api/v1/resources and GET /api/v1/telemetry return live metric streams."""
+    res_resp = dashboard_client.get("/api/v1/resources")
+    assert res_resp.status_code == 200
+    res_data = res_resp.json()
+    assert isinstance(res_data, list)
+    assert len(res_data) >= 3
+
+    telem_resp = dashboard_client.get("/api/v1/telemetry")
+    assert telem_resp.status_code == 200
+    telem_data = telem_resp.json()
+    assert "timestamp" in telem_data
+    assert "nodes" in telem_data
+    assert "jobs" in telem_data
+    assert "cluster_gpu_util_pct" in telem_data
+
+
+def test_jobs_endpoint_and_urgency_indicators(dashboard_client):
+    """Verify GET /api/v1/jobs surfaces priority, status, and deadline countdown urgency."""
+    response = dashboard_client.get("/api/v1/jobs")
+    assert response.status_code == 200
+    jobs = response.json()
+    assert isinstance(jobs, list)
+    assert len(jobs) >= 3
+
+    # Check job-llm-finetune-003 is detected as urgent in initial demo state
+    crit_jobs = [j for j in jobs if j["id"] == "job-llm-finetune-003"]
+    if crit_jobs:
+        crit_job = crit_jobs[0]
+        assert crit_job["priority"] == "CRITICAL"
+        assert crit_job["status"] == "QUEUED"
+        assert crit_job["is_urgent"] is True
+        assert crit_job["deadline_in_minutes"] is not None
+
+
+def test_activity_chronicle_recording_and_filtering(dashboard_client, dashboard_manager):
+    """Verify GET /api/v1/events/activity returns timeline records and supports correlation filtering."""
+    # Add custom activity
+    test_corr_id = "test-corr-trace-12345"
+    dashboard_manager.record_activity(
+        stage=ActivityStage.GEMINI_REASONING,
+        stage_number=4,
+        title="Custom Test Activity",
+        description="Testing activity chronicle feed filtering",
+        correlation_id=test_corr_id,
+        status="SUCCESS",
+        details={"test_key": "test_val"},
+    )
+
+    # 1. Fetch all activities
+    resp_all = dashboard_client.get("/api/v1/events/activity")
+    assert resp_all.status_code == 200
+    all_activities = resp_all.json()
+    assert any(item["correlation_id"] == test_corr_id for item in all_activities)
+
+    # 2. Filter by specific correlation_id
+    resp_filtered = dashboard_client.get(f"/api/v1/events/activity?correlation_id={test_corr_id}")
+    assert resp_filtered.status_code == 200
+    filtered = resp_filtered.json()
+    assert len(filtered) >= 1
+    assert all(item["correlation_id"] == test_corr_id for item in filtered)
+    assert filtered[0]["title"] == "Custom Test Activity"
+
+
+def test_decision_audit_log_and_correlation_filtering(dashboard_client, dashboard_manager):
+    """Verify GET /api/v1/decisions retrieves audit records from storage repository."""
+    # Seed a decision record
+    from scheduler.agent.decision import DecisionRecord
+    test_corr_id = "test-corr-decision-6789"
+    dec = DecisionRecord(
+        correlation_id=test_corr_id,
+        triggering_event="TEST_JOB_SUBMITTED",
+        selected_action="test_preemption",
+        reasoning_summary="Autonomous reasoning test record",
+        expected_outcome="Target job runs safely",
+        actual_outcome="State verified",
+        success=True,
+    )
+    dashboard_manager.storage_repo.decisions.save_decision(dec)
+
+    # 1. Fetch all decisions
+    resp_all = dashboard_client.get("/api/v1/decisions")
+    assert resp_all.status_code == 200
+    decisions = resp_all.json()
+    assert len(decisions) >= 1
+
+    # 2. Filter by correlation ID
+    resp_filtered = dashboard_client.get(f"/api/v1/decisions?correlation_id={test_corr_id}")
+    assert resp_filtered.status_code == 200
+    filtered_decisions = resp_filtered.json()
+    assert len(filtered_decisions) == 1
+    assert filtered_decisions[0]["correlation_id"] == test_corr_id
+    assert filtered_decisions[0]["selected_action"] == "test_preemption"
+
+
+def test_trigger_critical_job_scenario(dashboard_client):
+    """Verify POST /api/v1/scenarios/trigger_critical_job executes preemption workflow & records chronicle."""
+    payload = {
+        "name": "urgent-llama3-benchmark-run",
+        "gpu_required": 1.0,
+        "cpu_required": 8.0,
+        "memory_required_gb": 64.0,
+        "estimated_runtime_minutes": 45.0,
+        "deadline_minutes": 45.0,
+    }
+    response = dashboard_client.post("/api/v1/scenarios/trigger_critical_job", json=payload)
+    assert response.status_code == 200
+    result = response.json()
+
+    assert result["success"] is True
+    assert "job_id" in result
+    assert "correlation_id" in result
+    assert "decision" in result
+    assert result["decision"]["selected_action"] == "preemption"
+
+    # Verify that the chronicle contains all 7 stages for this correlation ID
+    corr_id = result["correlation_id"]
+    act_resp = dashboard_client.get(f"/api/v1/events/activity?correlation_id={corr_id}")
+    assert act_resp.status_code == 200
+    activities = act_resp.json()
+    stages = {a["stage"] for a in activities}
+    assert "EVENT_RECEIVED" in stages
+    assert "AGENT_WAKEUP" in stages
+    assert "INSPECTING_CLUSTER" in stages
+    assert "GEMINI_REASONING" in stages
+    assert "WORKFLOW_TRIGGERED" in stages
+    assert "ACTION_EXECUTED" in stages
+    assert "STATE_VERIFIED" in stages
+
+    # Check updated cluster state shows the critical job running on A100 GPU
+    state_resp = dashboard_client.get("/api/v1/cluster/state")
+    assert state_resp.status_code == 200
+    state = state_resp.json()
+    a100_node = [r for r in state["resources"] if r["id"] == "node-gpu-a100-1"][0]
+    assert a100_node["current_job_id"] == result["job_id"]
+
+
+def test_trigger_resource_spike_scenario(dashboard_client):
+    """Verify POST /api/v1/scenarios/trigger_resource_spike dispatches telemetry event and logs chronicle."""
+    payload = {
+        "resource_id": "node-gpu-a100-1",
+        "cpu_spike_pct": 99.0,
+        "memory_spike_pct": 96.0,
+    }
+    response = dashboard_client.post("/api/v1/scenarios/trigger_resource_spike", json=payload)
+    assert response.status_code == 200
+    result = response.json()
+
+    assert result["success"] is True
+    assert result["resource_id"] == "node-gpu-a100-1"
+    assert "correlation_id" in result
+
+
+def test_trigger_job_failure_and_recovery_scenario(dashboard_client):
+    """Verify POST /api/v1/scenarios/trigger_job_failure activates autonomous failure recovery."""
+    payload = {
+        "job_id": "job-vision-train-002",
+        "failure_reason": "CUDA Out of Memory in gradient backward pass",
+    }
+    response = dashboard_client.post("/api/v1/scenarios/trigger_job_failure", json=payload)
+    assert response.status_code == 200
+    result = response.json()
+
+    assert result["success"] is True
+    assert result["job_id"] == "job-vision-train-002"
+    assert "decision" in result
+
+
+def test_reset_cluster_state_scenario(dashboard_client):
+    """Verify POST /api/v1/scenarios/reset returns the cluster and chronicle to initial demo state."""
+    # First mutate by triggering critical job
+    dashboard_client.post("/api/v1/scenarios/trigger_critical_job", json={"name": "temp-crit-job"})
+
+    # Now reset
+    reset_resp = dashboard_client.post("/api/v1/scenarios/reset")
+    assert reset_resp.status_code == 200
+    reset_data = reset_resp.json()
+    assert reset_data["success"] is True
+
+    # Confirm clean initial demo state
+    state_resp = dashboard_client.get("/api/v1/cluster/state")
+    state = state_resp.json()
+    assert state["counts"]["running"] == 2
+    assert state["counts"]["queued"] == 2
+    assert state["counts"]["paused"] == 0
+
+    # Confirm low-priority job is back on A100 GPU
+    a100 = [r for r in state["resources"] if r["id"] == "node-gpu-a100-1"][0]
+    assert a100["current_job_id"] == "job-batch-embed-001"
