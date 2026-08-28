@@ -198,7 +198,13 @@ def create_dashboard_app(
     # Real-Time SSE Stream Endpoint
     # -------------------------------------------------------------------------
 
+    # -------------------------------------------------------------------------
+    # Real-Time SSE Stream Endpoint
+    # -------------------------------------------------------------------------
+
     @app.get("/api/v1/stream/events", tags=["Live Stream"])
+    @app.get("/api/v1/events/stream", tags=["Live Stream"])
+    @app.get("/events/stream", tags=["Live Stream"])
     async def stream_live_events(request: Request) -> StreamingResponse:
         """Server-Sent Events (SSE) stream delivering real-time cluster telemetry and activity items."""
         queue: asyncio.Queue[str] = asyncio.Queue()
@@ -214,7 +220,9 @@ def create_dashboard_app(
 
         async def event_generator():
             try:
-                # Send initial snapshot event
+                # Send immediate connection ack and initial snapshot
+                yield "event: connected\ndata: {\"status\": \"ok\"}\n\n"
+
                 initial_state = manager.get_cluster_state()
                 yield f"event: snapshot\ndata: {json.dumps(initial_state)}\n\n"
 
@@ -223,11 +231,9 @@ def create_dashboard_app(
                         break
 
                     try:
-                        # Wait for an activity or emit regular heartbeat with cluster stats
                         msg = await asyncio.wait_for(queue.get(), timeout=2.0)
                         yield msg
                     except asyncio.TimeoutError:
-                        # Periodic state heartbeat
                         heartbeat_data = {
                             "timestamp": datetime.now(timezone.utc).isoformat(),
                             "utilization": manager.get_cluster_state()["overall_utilization"],
@@ -241,9 +247,10 @@ def create_dashboard_app(
             event_generator(),
             media_type="text/event-stream",
             headers={
-                "Cache-Control": "no-cache",
+                "Cache-Control": "no-cache, no-transform",
                 "Connection": "keep-alive",
                 "X-Accel-Buffering": "no",
+                "Content-Type": "text/event-stream",
             },
         )
 
