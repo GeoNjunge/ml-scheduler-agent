@@ -190,8 +190,10 @@ def create_dashboard_app(
         )
 
     @app.post("/api/v1/scenarios/reset", tags=["Demo Scenarios"])
+    @app.post("/api/v1/reset", tags=["Demo Scenarios"])
+    @app.post("/api/reset", tags=["Demo Scenarios"])
     def reset_cluster_state() -> Dict[str, Any]:
-        """Resets the simulator/VM, storage repositories, and chronicle back to initial clean demo state."""
+        """Resets the simulator/VM, storage repositories, and chronicle back to initial clean demo state and triggers event evaluation."""
         return manager.reset_cluster_state()
 
     # -------------------------------------------------------------------------

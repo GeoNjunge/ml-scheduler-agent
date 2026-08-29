@@ -239,26 +239,71 @@ def test_trigger_job_failure_and_recovery_scenario(dashboard_client):
 
 
 def test_reset_cluster_state_scenario(dashboard_client):
-    """Verify POST /api/v1/scenarios/reset returns the cluster and chronicle to initial demo state."""
+    """Verify POST /api/v1/scenarios/reset and /api/reset resets state and triggers autonomous evaluation."""
     # First mutate by triggering critical job
     dashboard_client.post("/api/v1/scenarios/trigger_critical_job", json={"name": "temp-crit-job"})
 
-    # Now reset
+    # Now reset via /api/v1/scenarios/reset
     reset_resp = dashboard_client.post("/api/v1/scenarios/reset")
     assert reset_resp.status_code == 200
     reset_data = reset_resp.json()
     assert reset_data["success"] is True
+    assert "correlation_id" in reset_data
+    assert reset_data["job_id"] == "job-llm-finetune-003"
 
-    # Confirm clean initial demo state
+    # Confirm activity chronicle has Stage 1 (EVENT_RECEIVED) and Stage 7 (STATE_VERIFIED)
+    activity_resp = dashboard_client.get(f"/api/v1/events/activity?correlation_id={reset_data['correlation_id']}")
+    assert activity_resp.status_code == 200
+    activities = activity_resp.json()
+    assert len(activities) >= 6
+    stages = [a["stage"] for a in activities]
+    assert "EVENT_RECEIVED" in stages
+    assert "STATE_VERIFIED" in stages
+
+    # Check Stage 1 event payload details
+    stage1 = [a for a in activities if a["stage"] == "EVENT_RECEIVED"][0]
+    assert stage1["details"]["job_id"] == "job-llm-finetune-003"
+    assert stage1["details"]["priority"] == "CRITICAL"
+    assert "timestamp" in stage1["details"]
+
+    # Also test /api/reset route alias
+    alias_resp = dashboard_client.post("/api/reset")
+    assert alias_resp.status_code == 200
+    assert alias_resp.json()["success"] is True
+
+
+def test_hardware_telemetry_t4_power_and_job_speeds(dashboard_client):
+    """Verify T4 GPU power is capped within 45W-65W, A100 is 250W-350W, and jobs have distinct speeds."""
     state_resp = dashboard_client.get("/api/v1/cluster/state")
+    assert state_resp.status_code == 200
     state = state_resp.json()
-    assert state["counts"]["running"] == 2
-    assert state["counts"]["queued"] == 2
-    assert state["counts"]["paused"] == 0
 
-    # Confirm low-priority job is back on A100 GPU
-    a100 = [r for r in state["resources"] if r["id"] == "node-gpu-a100-1"][0]
-    assert a100["current_job_id"] == "job-batch-embed-001"
+    # Hardware node checks
+    resources = {r["id"]: r for r in state["resources"]}
+    assert "node-gpu-t4-1" in resources
+    assert "node-gpu-a100-1" in resources
+
+    t4_node = resources["node-gpu-t4-1"]
+    t4_telem = t4_node["telemetry"]
+    # T4 maximum TDP is 70W, operating between 45W and 65W when active
+    assert 45.0 <= t4_telem["power_draw_watts"] <= 65.0
+    assert t4_node["current_job_id"] == "job-vision-train-002"
+
+    a100_node = resources["node-gpu-a100-1"]
+    a100_telem = a100_node["telemetry"]
+    assert 250.0 <= a100_telem["power_draw_watts"] <= 350.0
+
+    # Workload throughput speed checks
+    jobs = {j["id"]: j for j in state["jobs"]}
+    if "job-batch-embed-001" in jobs:
+        embed_job = jobs["job-batch-embed-001"]
+        assert embed_job["telemetry"]["speed_label"] == "1,250 docs/sec"
+        assert embed_job["telemetry"]["samples_per_sec"] == 1250.0
+
+    if "job-vision-train-002" in jobs:
+        vision_job = jobs["job-vision-train-002"]
+        assert vision_job["telemetry"]["speed_label"] == "340 imgs/sec"
+        assert vision_job["telemetry"]["samples_per_sec"] == 340.0
 
 
 def test_sse_stream_route_aliases(dashboard_manager):
@@ -266,7 +311,7 @@ def test_sse_stream_route_aliases(dashboard_manager):
     app = create_dashboard_app(state_manager=dashboard_manager)
     registered_paths = [route.path for route in app.routes]
 
-    for alias in ["/api/v1/stream/events", "/api/v1/events/stream", "/events/stream"]:
+    for alias in ["/api/v1/stream/events", "/api/v1/events/stream", "/events/stream", "/api/reset", "/api/v1/reset"]:
         assert alias in registered_paths
 
 

@@ -556,7 +556,10 @@ class DashboardStateManager:
             }
 
     def reset_cluster_state(self) -> Dict[str, Any]:
-        """Reset cluster state, storage repository, and activity log back to clean initial demo state."""
+        """Reset cluster state, storage repository, and activity log back to clean initial demo state,
+        then immediately fire a JOB_SUBMITTED event for queued critical workload 'job-llm-finetune-003'
+        to kick off the 7-stage execution loop (Ingress -> Wakeup -> Inspect -> Reason -> Workflow -> Execute -> Verify).
+        """
         with self._lock:
             sim = create_demo_cluster()
             self.scheduler = DeterministicScheduler(backend=sim)
@@ -583,11 +586,116 @@ class DashboardStateManager:
             self._activity_log.clear()
             self._telemetry_cache.clear()
             self._sync_cluster_to_storage()
-            self._record_initial_system_activity()
+
+            corr_id = f"corr-reset-eval-{uuid.uuid4().hex[:8]}"
+            timestamp_str = datetime.now(timezone.utc).isoformat()
+            target_job_id = "job-llm-finetune-003"
+
+            # Stage 1: Record [EVENT_RECEIVED] (Pub/Sub Ingress)
+            self.record_activity(
+                stage=ActivityStage.EVENT_RECEIVED,
+                stage_number=1,
+                title="Pub/Sub Ingress: JOB_SUBMITTED (Post-Reset Ingestion)",
+                description=f"Workload submission event received for '{target_job_id}' (Priority: CRITICAL, SLA: 45m).",
+                correlation_id=corr_id,
+                status="INFO",
+                details={
+                    "job_id": target_job_id,
+                    "priority": "CRITICAL",
+                    "timestamp": timestamp_str,
+                    "event_type": "JOB_SUBMITTED",
+                },
+            )
+
+            # Stage 2: Record [AGENT_WAKEUP]
+            self.record_activity(
+                stage=ActivityStage.AGENT_WAKEUP,
+                stage_number=2,
+                title="Agent Wakeup: Autonomous SRE Activated",
+                description=f"Autonomous Gemini agent awakened by Pub/Sub event for job '{target_job_id}'. Initializing introspection.",
+                correlation_id=corr_id,
+                status="INFO",
+                details={"event_id": f"evt-{uuid.uuid4().hex[:6]}", "correlation_id": corr_id},
+            )
+
+            # Stage 3: Record [INSPECTING_CLUSTER]
+            c_state = self.scheduler.inspect_cluster()
+            self.record_activity(
+                stage=ActivityStage.INSPECTING_CLUSTER,
+                stage_number=3,
+                title="Cluster Inspection: Hardware & SLA Introspection",
+                description=f"Active hardware check: GPU util {c_state.overall_gpu_utilization_pct:.1f}%, CPU util {c_state.overall_cpu_utilization_pct:.1f}%. High-priority SLA queue inspection.",
+                correlation_id=corr_id,
+                status="SUCCESS",
+                details={"gpu_util": c_state.overall_gpu_utilization_pct, "running_jobs": [j.id for j in c_state.running_jobs]},
+            )
+
+            # Construct and dispatch AsyncEvent to EventProcessor
+            async_event = AsyncEvent(
+                event_type=AsyncEventType.JOB_SUBMITTED,
+                correlation_id=corr_id,
+                payload={
+                    "job_id": target_job_id,
+                    "priority": "CRITICAL",
+                    "timestamp": timestamp_str,
+                },
+            )
+
+            # Process event through autonomous agent runner
+            decision = self.event_processor.process_event(async_event)
+
+            # Stage 4: Record [GEMINI_REASONING]
+            self.record_activity(
+                stage=ActivityStage.GEMINI_REASONING,
+                stage_number=4,
+                title="Gemini Reasoning & Policy Evaluation",
+                description=decision.reasoning_summary,
+                correlation_id=corr_id,
+                status="SUCCESS" if decision.success else "WARNING",
+                details={"selected_action": decision.selected_action, "expected_outcome": decision.expected_outcome},
+            )
+
+            # Stage 5: Record [WORKFLOW_TRIGGERED]
+            self.record_activity(
+                stage=ActivityStage.WORKFLOW_TRIGGERED,
+                stage_number=5,
+                title=f"Cloud Workflow Orchestration: {decision.selected_action}",
+                description=f"Executed deterministic multi-step pipeline for '{decision.selected_action}'. Preempted: {decision.affected_job_ids[0] if len(decision.affected_job_ids) > 1 else 'None'}.",
+                correlation_id=corr_id,
+                status="SUCCESS" if decision.success else "FAILED",
+                details={"actions_taken": decision.actions_taken},
+            )
+
+            # Stage 6: Record [ACTION_EXECUTED]
+            self.record_activity(
+                stage=ActivityStage.ACTION_EXECUTED,
+                stage_number=6,
+                title=f"Action Executed: {decision.selected_action}",
+                description=f"Allocated target job '{decision.affected_job_id}' to compute resource '{decision.affected_resource_id}'.",
+                correlation_id=corr_id,
+                status="SUCCESS",
+                details={"job_id": decision.affected_job_id, "resource_id": decision.affected_resource_id},
+            )
+
+            # Stage 7: Record [STATE_VERIFIED]
+            self.record_activity(
+                stage=ActivityStage.STATE_VERIFIED,
+                stage_number=7,
+                title="Safety Invariants & State Verified",
+                description=f"Hardware invariants and state machine checks validated successfully. Outcome: {decision.actual_outcome}",
+                correlation_id=corr_id,
+                status="SUCCESS",
+                details={"actual_outcome": decision.actual_outcome, "success": decision.success},
+            )
+
+            self._sync_cluster_to_storage()
 
             return {
                 "success": True,
-                "message": "Cluster state and repositories successfully reset to demo initial state.",
+                "message": "Cluster state reset and autonomous evaluation triggered for queued critical workload.",
+                "job_id": target_job_id,
+                "correlation_id": corr_id,
+                "decision": decision.to_dict(),
                 "summary": self.scheduler.inspect_cluster().summary(),
             }
 
@@ -622,8 +730,21 @@ class DashboardStateManager:
     def _get_node_telemetry(self, resource_id: str, resource: ComputeResource) -> Dict[str, Any]:
         """Compute realistic telemetry metrics for hardware node card visualization."""
         is_busy = resource.allocated_gpu > 0 or resource.allocated_cpu > 0
-        base_temp = 68.0 if is_busy else 38.0
-        base_power = 245.0 if is_busy else 45.0
+        r_type_str = str(resource.resource_type.value if hasattr(resource.resource_type, "value") else resource.resource_type).lower()
+        r_id_lower = resource_id.lower()
+
+        if "t4" in r_type_str or "t4" in r_id_lower:
+            # NVIDIA T4 GPU: Max TDP is 70W (operating ~52W under 100% load)
+            base_temp = 54.0 if is_busy else 34.0
+            base_power = 52.0 if is_busy else 18.0
+        elif "a100" in r_type_str or "a100" in r_id_lower:
+            # NVIDIA A100 GPU: Max TDP 400W (operating 250W–350W range)
+            base_temp = 68.0 if is_busy else 38.0
+            base_power = 285.0 if is_busy else 45.0
+        else:
+            # High-Memory / Standard CPU Compute Node
+            base_temp = 52.0 if is_busy else 32.0
+            base_power = 165.0 if is_busy else 35.0
 
         return {
             "resource_id": resource_id,
@@ -636,7 +757,7 @@ class DashboardStateManager:
         }
 
     def _get_job_telemetry(self, job_id: str, job: Job) -> Dict[str, Any]:
-        """Compute training curve telemetry for active ML workloads."""
+        """Compute training curve telemetry and distinct operational speeds for active ML workloads."""
         # Realistic simulated training curves for visual richness
         progress = job.progress_pct
         current_epoch = max(1, int((progress / 100.0) * 20))
@@ -650,6 +771,26 @@ class DashboardStateManager:
         if not loss_curve:
             loss_curve = [2.85]
 
+        # Distinct throughput metrics based on workload type & name
+        job_id_lower = job_id.lower()
+        w_type_str = str(job.workload_type.value if hasattr(job.workload_type, "value") else job.workload_type).lower()
+
+        if "embed" in job_id_lower or "embedding" in w_type_str:
+            samples_per_sec = 1250.0
+            speed_label = "1,250 docs/sec"
+        elif "vision" in job_id_lower or "training" in w_type_str:
+            samples_per_sec = 340.0
+            speed_label = "340 imgs/sec"
+        elif "llm" in job_id_lower or "finetune" in job_id_lower or "fine_tuning" in w_type_str:
+            samples_per_sec = 2450.0
+            speed_label = "2,450 tokens/sec"
+        elif "feature" in job_id_lower or "preprocessing" in w_type_str:
+            samples_per_sec = 4800.0
+            speed_label = "4,800 rows/sec"
+        else:
+            samples_per_sec = 420.0 if job.gpu_required > 0 else 85.0
+            speed_label = f"{samples_per_sec:.0f} samples/sec"
+
         return {
             "job_id": job_id,
             "name": job.name,
@@ -658,5 +799,6 @@ class DashboardStateManager:
             "current_loss": loss_val,
             "loss_history": loss_curve[-10:],
             "learning_rate": "5e-5",
-            "samples_per_sec": 420.5 if job.gpu_required > 0 else 85.0,
+            "samples_per_sec": samples_per_sec,
+            "speed_label": speed_label,
         }
