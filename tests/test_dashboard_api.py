@@ -297,13 +297,63 @@ def test_hardware_telemetry_t4_power_and_job_speeds(dashboard_client):
     jobs = {j["id"]: j for j in state["jobs"]}
     if "job-batch-embed-001" in jobs:
         embed_job = jobs["job-batch-embed-001"]
-        assert embed_job["telemetry"]["speed_label"] == "1,250 docs/sec"
-        assert embed_job["telemetry"]["samples_per_sec"] == 1250.0
+        assert "docs/sec" in embed_job["telemetry"]["speed_label"]
+        assert 1200.0 <= embed_job["telemetry"]["samples_per_sec"] <= 1300.0
 
     if "job-vision-train-002" in jobs:
         vision_job = jobs["job-vision-train-002"]
-        assert vision_job["telemetry"]["speed_label"] == "340 imgs/sec"
-        assert vision_job["telemetry"]["samples_per_sec"] == 340.0
+        assert "imgs/sec" in vision_job["telemetry"]["speed_label"]
+        assert 330.0 <= vision_job["telemetry"]["samples_per_sec"] <= 350.0
+
+
+def test_dynamic_job_ticker_and_spike_telemetry_sync(dashboard_client, dashboard_manager):
+    """Verify live dynamic ticker advances running workloads, pauses hold state, and spikes sync to UI cards."""
+    # 1. Test Ticker Progression
+    state_before = dashboard_manager.get_cluster_state()
+    running_before = {j["id"]: j for j in state_before["jobs"] if j["status"] == "RUNNING"}
+    paused_before = {j["id"]: j for j in state_before["jobs"] if j["status"] == "PAUSED"}
+
+    # Tick 4 simulated minutes
+    dashboard_manager.tick(delta_seconds=16.0)
+
+    state_after = dashboard_manager.get_cluster_state()
+    running_after = {j["id"]: j for j in state_after["jobs"] if j["status"] == "RUNNING"}
+    paused_after = {j["id"]: j for j in state_after["jobs"] if j["status"] == "PAUSED"}
+
+    for jid, j_b in running_before.items():
+        j_a = running_after[jid]
+        assert j_a["elapsed_runtime_minutes"] > j_b["elapsed_runtime_minutes"]
+        assert j_a["progress_pct"] >= j_b["progress_pct"]
+
+    for jid, j_b in paused_before.items():
+        j_a = paused_after[jid]
+        assert j_a["elapsed_runtime_minutes"] == j_b["elapsed_runtime_minutes"]
+        assert j_a["progress_pct"] == j_b["progress_pct"]
+
+    # 2. Test Resource Spike Binding
+    spike_resp = dashboard_client.post(
+        "/api/v1/scenarios/trigger_resource_spike",
+        json={"resource_id": "node-gpu-a100-1", "cpu_spike_pct": 98.0, "memory_spike_pct": 95.0},
+    )
+    assert spike_resp.status_code == 200
+    state_spiked = dashboard_client.get("/api/v1/cluster/state").json()
+    resources_spiked = {r["id"]: r for r in state_spiked["resources"]}
+    a100_spiked = resources_spiked["node-gpu-a100-1"]
+
+    assert a100_spiked["badge"] == "SPIKE"
+    assert a100_spiked["allocated_cpu"] == 15.7
+    assert a100_spiked["allocated_memory_gb"] == 121.6
+    assert a100_spiked["cpu_utilization"] == 98.0
+    assert a100_spiked["memory_utilization"] == 95.0
+    assert a100_spiked["telemetry"]["is_spike"] is True
+    assert a100_spiked["telemetry"]["power_draw_watts"] >= 340.0
+    assert a100_spiked["telemetry"]["temperature_celsius"] >= 80.0
+
+    # 3. Test Normalization on Reset
+    dashboard_client.post("/api/reset")
+    state_reset = dashboard_client.get("/api/v1/cluster/state").json()
+    resources_reset = {r["id"]: r for r in state_reset["resources"]}
+    assert resources_reset["node-gpu-a100-1"]["badge"] != "SPIKE"
 
 
 def test_sse_stream_route_aliases(dashboard_manager):

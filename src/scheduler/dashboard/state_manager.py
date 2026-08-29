@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 import logging
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional
 import uuid
 
@@ -139,9 +140,52 @@ class DashboardStateManager:
         # Synthetic/real telemetry historical metrics cache (loss curve, epoch, etc.)
         self._telemetry_cache: Dict[str, Dict[str, Any]] = {}
 
+        # Active hardware resource spikes
+        self._active_resource_spikes: Dict[str, Dict[str, float]] = {}
+
         # Populate initial state into storage
         self._sync_cluster_to_storage()
         self._record_initial_system_activity()
+
+        # Dynamic workload execution ticker
+        self._ticker_running = True
+        self._start_background_ticker()
+
+    def tick(self, delta_seconds: float = 1.0) -> None:
+        """Dynamically advance runtime execution progress for RUNNING jobs.
+        PAUSED and QUEUED jobs maintain their exact state without incrementing.
+        """
+        with self._lock:
+            state = self.scheduler.inspect_cluster()
+            # Simulation speedup factor: 1 real second = 0.25 simulated runtime minutes (15s per real sec)
+            delta_mins = delta_seconds * 0.25
+
+            for jid, job in state.jobs.items():
+                if job.status == JobStatus.RUNNING:
+                    new_elapsed = job.elapsed_runtime_minutes + delta_mins
+                    if new_elapsed >= job.estimated_runtime_minutes:
+                        new_elapsed = job.estimated_runtime_minutes
+                    job.elapsed_runtime_minutes = round(new_elapsed, 3)
+
+                    # Keep simulator backend synchronized
+                    if hasattr(self.scheduler.backend, "jobs") and jid in self.scheduler.backend.jobs:
+                        self.scheduler.backend.jobs[jid].elapsed_runtime_minutes = job.elapsed_runtime_minutes
+
+                    # Save to storage repository
+                    self.storage_repo.jobs.save_job(job)
+
+    def _start_background_ticker(self) -> None:
+        """Start a background daemon thread that periodically advances running workload telemetry."""
+        def _ticker_loop():
+            while getattr(self, "_ticker_running", True):
+                time.sleep(1.0)
+                try:
+                    self.tick(delta_seconds=1.0)
+                except Exception as e:
+                    logger.debug(f"Background ticker warning: {e}")
+
+        self._ticker_thread = threading.Thread(target=_ticker_loop, daemon=True)
+        self._ticker_thread.start()
 
     # -------------------------------------------------------------------------
     # Activity Chronicle & Event Recording
@@ -217,12 +261,23 @@ class DashboardStateManager:
             state = self.scheduler.inspect_cluster()
             state_dict = state.to_dict()
 
-            # Enrich resources with live status badges
+            # Enrich resources with live status badges and spike telemetry
             enriched_resources = []
             for rid, r in state.resources.items():
                 r_dict = r.to_dict()
-                # Compute badge status
-                if r.status == ResourceStatus.OFFLINE:
+
+                # Check for active resource spike override
+                if rid in self._active_resource_spikes:
+                    spike = self._active_resource_spikes[rid]
+                    spike_cpu = round(r.cpu_capacity * (spike["cpu_pct"] / 100.0), 1)
+                    spike_mem = round(r.memory_capacity_gb * (spike["mem_pct"] / 100.0), 1)
+                    r_dict["allocated_cpu"] = spike_cpu
+                    r_dict["allocated_memory_gb"] = spike_mem
+                    r_dict["cpu_utilization"] = spike["cpu_pct"]
+                    r_dict["memory_utilization"] = spike["mem_pct"]
+                    badge = "SPIKE"
+                    badge_color = "red"
+                elif r.status == ResourceStatus.OFFLINE:
                     badge = "OFFLINE"
                     badge_color = "red"
                 elif r.status == ResourceStatus.MAINTENANCE:
@@ -239,6 +294,18 @@ class DashboardStateManager:
                 r_dict["badge_color"] = badge_color
                 r_dict["telemetry"] = self._get_node_telemetry(rid, r)
                 enriched_resources.append(r_dict)
+
+            # Recompute overall utilization if resource spikes are active
+            overall_util = dict(state_dict["overall_utilization"])
+            if self._active_resource_spikes:
+                tot_cpu_alloc = sum(r["allocated_cpu"] for r in enriched_resources)
+                tot_mem_alloc = sum(r["allocated_memory_gb"] for r in enriched_resources)
+                tot_cpu_cap = sum(r["cpu_capacity"] for r in enriched_resources)
+                tot_mem_cap = sum(r["memory_capacity_gb"] for r in enriched_resources)
+                overall_util["total_cpu_allocated"] = tot_cpu_alloc
+                overall_util["total_memory_allocated_gb"] = tot_mem_alloc
+                overall_util["cpu_utilization_pct"] = round((tot_cpu_alloc / tot_cpu_cap) * 100.0, 1) if tot_cpu_cap > 0 else 0.0
+                overall_util["memory_utilization_pct"] = round((tot_mem_alloc / tot_mem_cap) * 100.0, 1) if tot_mem_cap > 0 else 0.0
 
             # Enrich jobs with priority colors and deadline urgency
             enriched_jobs = []
@@ -261,7 +328,7 @@ class DashboardStateManager:
             return {
                 "current_time": state.current_time.isoformat(),
                 "summary": state.summary(),
-                "overall_utilization": state_dict["overall_utilization"],
+                "overall_utilization": overall_util,
                 "counts": state_dict["counts"],
                 "resources": enriched_resources,
                 "jobs": enriched_jobs,
@@ -455,6 +522,12 @@ class DashboardStateManager:
         with self._lock:
             corr_id = correlation_id or f"corr-spike-{uuid.uuid4().hex[:8]}"
 
+            # Store active spike state so hardware cards reflect the spike metrics
+            self._active_resource_spikes[resource_id] = {
+                "cpu_pct": cpu_spike_pct,
+                "mem_pct": memory_spike_pct,
+            }
+
             # Record event ingress
             self.record_activity(
                 stage=ActivityStage.EVENT_RECEIVED,
@@ -561,6 +634,7 @@ class DashboardStateManager:
         to kick off the 7-stage execution loop (Ingress -> Wakeup -> Inspect -> Reason -> Workflow -> Execute -> Verify).
         """
         with self._lock:
+            self._active_resource_spikes.clear()
             sim = create_demo_cluster()
             self.scheduler = DeterministicScheduler(backend=sim)
             self.storage_repo = InMemoryStorageRepository()
@@ -733,63 +807,104 @@ class DashboardStateManager:
         r_type_str = str(resource.resource_type.value if hasattr(resource.resource_type, "value") else resource.resource_type).lower()
         r_id_lower = resource_id.lower()
 
-        if "t4" in r_type_str or "t4" in r_id_lower:
+        # Check if node has an active spike override
+        has_spike = resource_id in self._active_resource_spikes
+        if has_spike:
+            spike = self._active_resource_spikes[resource_id]
+            cpu_alloc = round(resource.cpu_capacity * (spike["cpu_pct"] / 100.0), 1)
+            mem_alloc = round(resource.memory_capacity_gb * (spike["mem_pct"] / 100.0), 1)
+            base_temp = 82.0 if "a100" in r_id_lower else 65.0
+            base_power = 345.0 if "a100" in r_id_lower else 68.0
+        elif "t4" in r_type_str or "t4" in r_id_lower:
             # NVIDIA T4 GPU: Max TDP is 70W (operating ~52W under 100% load)
             base_temp = 54.0 if is_busy else 34.0
             base_power = 52.0 if is_busy else 18.0
+            cpu_alloc = resource.allocated_cpu
+            mem_alloc = resource.allocated_memory_gb
         elif "a100" in r_type_str or "a100" in r_id_lower:
             # NVIDIA A100 GPU: Max TDP 400W (operating 250W–350W range)
             base_temp = 68.0 if is_busy else 38.0
             base_power = 285.0 if is_busy else 45.0
+            cpu_alloc = resource.allocated_cpu
+            mem_alloc = resource.allocated_memory_gb
         else:
             # High-Memory / Standard CPU Compute Node
             base_temp = 52.0 if is_busy else 32.0
             base_power = 165.0 if is_busy else 35.0
+            cpu_alloc = resource.allocated_cpu
+            mem_alloc = resource.allocated_memory_gb
 
         return {
             "resource_id": resource_id,
             "status": resource.status.value,
             "temperature_celsius": base_temp,
             "power_draw_watts": base_power,
+            "cpu_allocated": cpu_alloc,
+            "cpu_capacity": resource.cpu_capacity,
+            "cpu_utilization_pct": round((cpu_alloc / resource.cpu_capacity) * 100.0, 1) if resource.cpu_capacity > 0 else 0.0,
+            "memory_allocated_gb": mem_alloc,
+            "memory_capacity_gb": resource.memory_capacity_gb,
+            "memory_utilization_pct": round((mem_alloc / resource.memory_capacity_gb) * 100.0, 1) if resource.memory_capacity_gb > 0 else 0.0,
             "gpu_memory_used_gb": round(resource.allocated_memory_gb * 0.8, 1),
             "gpu_memory_total_gb": resource.memory_capacity_gb,
             "active_job_id": resource.current_job_id,
+            "is_spike": has_spike,
         }
 
     def _get_job_telemetry(self, job_id: str, job: Job) -> Dict[str, Any]:
         """Compute training curve telemetry and distinct operational speeds for active ML workloads."""
-        # Realistic simulated training curves for visual richness
         progress = job.progress_pct
-        current_epoch = max(1, int((progress / 100.0) * 20))
-        loss_val = max(0.12, round(2.85 * (0.92 ** current_epoch), 4))
+        current_epoch = max(1, min(20, int((progress / 100.0) * 20) + 1))
+
+        # Base exponential loss decay curve with dynamic progress micro-decay
+        base_loss = 2.85 * (0.91 ** current_epoch)
+        epoch_sub = (progress % 5.0) / 5.0
+        intra_loss = base_loss * (1.0 - (epoch_sub * 0.06))
+        # Micro-jitter for live training vitality
+        time_seed = int(job.elapsed_runtime_minutes * 100)
+        loss_jitter = ((hash(f"{job_id}-{time_seed}") % 21) - 10) * 0.0003
+        loss_val = max(0.045, round(intra_loss + loss_jitter, 4))
 
         # Recent loss history points
         loss_curve = [
-            round(2.85 * (0.92 ** ep), 3)
+            round(2.85 * (0.91 ** ep), 3)
             for ep in range(1, current_epoch + 1)
         ]
         if not loss_curve:
             loss_curve = [2.85]
+        loss_curve.append(loss_val)
 
         # Distinct throughput metrics based on workload type & name
         job_id_lower = job_id.lower()
         w_type_str = str(job.workload_type.value if hasattr(job.workload_type, "value") else job.workload_type).lower()
 
         if "embed" in job_id_lower or "embedding" in w_type_str:
-            samples_per_sec = 1250.0
-            speed_label = "1,250 docs/sec"
+            base_speed = 1250.0
+            unit = "docs/sec"
         elif "vision" in job_id_lower or "training" in w_type_str:
-            samples_per_sec = 340.0
-            speed_label = "340 imgs/sec"
+            base_speed = 340.0
+            unit = "imgs/sec"
         elif "llm" in job_id_lower or "finetune" in job_id_lower or "fine_tuning" in w_type_str:
-            samples_per_sec = 2450.0
-            speed_label = "2,450 tokens/sec"
+            base_speed = 2450.0
+            unit = "tokens/sec"
         elif "feature" in job_id_lower or "preprocessing" in w_type_str:
-            samples_per_sec = 4800.0
-            speed_label = "4,800 rows/sec"
+            base_speed = 4800.0
+            unit = "rows/sec"
         else:
-            samples_per_sec = 420.0 if job.gpu_required > 0 else 85.0
-            speed_label = f"{samples_per_sec:.0f} samples/sec"
+            base_speed = 420.0 if job.gpu_required > 0 else 85.0
+            unit = "samples/sec"
+
+        if job.status == JobStatus.RUNNING:
+            # Add natural micro-fluctuations (±1.5%)
+            speed_jitter_pct = ((hash(f"speed-{job_id}-{time_seed}") % 31) - 15) / 1000.0
+            samples_per_sec = round(base_speed * (1.0 + speed_jitter_pct), 1)
+            speed_label = f"{samples_per_sec:,.0f} {unit}"
+        elif job.status == JobStatus.PAUSED:
+            samples_per_sec = 0.0
+            speed_label = f"0 {unit} (PAUSED)"
+        else:
+            samples_per_sec = 0.0
+            speed_label = f"0 {unit} (QUEUED)"
 
         return {
             "job_id": job_id,

@@ -374,10 +374,14 @@
       const nodeContainer = document.getElementById("node-cards-container");
       const resources = state.resources || [];
       nodeContainer.innerHTML = resources.map(res => {
-        const isBusy = res.badge === "BUSY";
+        const isSpike = res.badge === "SPIKE" || (res.telemetry && res.telemetry.is_spike);
+        const isBusy = res.badge === "BUSY" || isSpike;
         const telem = res.telemetry || {};
-        const borderClass = isBusy ? "border-teal-500/40 glow-active bg-slate-950/90" : "border-slate-800 bg-slate-950/50";
-        const badgeColor = isBusy ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40" : "bg-slate-800 text-slate-400 border-slate-700";
+        const borderClass = isSpike ? "border-red-500/80 glow-critical bg-red-950/20" : (isBusy ? "border-teal-500/40 glow-active bg-slate-950/90" : "border-slate-800 bg-slate-950/50");
+        const badgeColor = isSpike ? "bg-red-500/20 text-red-300 border-red-500/60 animate-pulse" : (isBusy ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40" : "bg-slate-800 text-slate-400 border-slate-700");
+
+        const cpuPct = res.cpu_capacity > 0 ? ((res.allocated_cpu / res.cpu_capacity) * 100).toFixed(1) : "0.0";
+        const ramPct = res.memory_capacity_gb > 0 ? ((res.allocated_memory_gb / res.memory_capacity_gb) * 100).toFixed(1) : "0.0";
 
         return `
           <div class="border ${borderClass} rounded-xl p-3.5 transition flex flex-col justify-between">
@@ -388,17 +392,22 @@
               </div>
               <p class="text-[11px] text-teal-400 font-medium mb-3">${res.resource_type}</p>
               
-              <div class="space-y-1 text-[11px] font-mono text-slate-400">
+              <div class="space-y-1.5 text-[11px] font-mono text-slate-400">
                 <div class="flex justify-between"><span>GPU VRAM:</span> <span class="text-slate-200">${res.allocated_gpu > 0 ? '100% In Use' : 'Available'}</span></div>
-                <div class="flex justify-between"><span>CPU Allocation:</span> <span class="text-slate-200">${res.allocated_cpu} / ${res.cpu_capacity} Cores</span></div>
-                <div class="flex justify-between"><span>RAM Allocated:</span> <span class="text-slate-200">${res.allocated_memory_gb} / ${res.memory_capacity_gb} GB</span></div>
+                <div class="flex justify-between"><span>CPU Allocation:</span> <span class="${isSpike ? 'text-red-400 font-bold' : 'text-slate-200'}">${res.allocated_cpu} / ${res.cpu_capacity} Cores (${cpuPct}%)</span></div>
+                <div class="flex justify-between"><span>RAM Allocated:</span> <span class="${isSpike ? 'text-red-400 font-bold' : 'text-slate-200'}">${res.allocated_memory_gb} / ${res.memory_capacity_gb} GB (${ramPct}%)</span></div>
               </div>
             </div>
 
-            <div class="mt-3 pt-2.5 border-t border-slate-800/80 flex items-center justify-between text-[10px] font-mono text-slate-500">
-              <span>🌡️ ${telem.temperature_celsius || 42}°C</span>
-              <span>⚡ ${telem.power_draw_watts || 120}W</span>
-              <span class="text-slate-300 font-semibold truncate max-w-[140px]" title="${res.current_job_id || 'Idle'}">${res.current_job_id ? `Job: ${res.current_job_id}` : 'Idle'}</span>
+            <div class="mt-3 pt-2.5 border-t border-slate-800/80 space-y-1.5 text-[10px] font-mono">
+              <div class="flex items-center justify-between text-slate-500">
+                <span class="${isSpike ? 'text-red-400 font-semibold' : ''}">🌡️ ${telem.temperature_celsius || 42}°C</span>
+                <span class="${isSpike ? 'text-red-400 font-semibold' : ''}">⚡ ${telem.power_draw_watts || 120}W</span>
+              </div>
+              <div class="flex items-center justify-between pt-1 border-t border-slate-900 text-slate-400">
+                <span class="text-slate-500">Active Job:</span>
+                <span class="${res.current_job_id ? 'text-teal-300 font-semibold' : 'text-slate-600'} font-mono text-[11px] truncate max-w-[150px]" title="${res.current_job_id || 'Idle'}">${res.current_job_id || 'Idle'}</span>
+              </div>
             </div>
           </div>
         `;
@@ -420,6 +429,8 @@
         const isPaused = j.status === "PAUSED";
         const isCrit = j.priority === "CRITICAL";
         const telem = j.telemetry || {};
+        const progressVal = typeof j.progress_pct === "number" ? j.progress_pct.toFixed(1) : (j.progress_pct || "0.0");
+        const elapsedVal = typeof j.elapsed_runtime_minutes === "number" ? j.elapsed_runtime_minutes.toFixed(1) : (j.elapsed_runtime_minutes || "0.0");
 
         let urgencyAlert = "";
         if (j.is_urgent && (j.status === "QUEUED" || j.status === "PENDING" || j.status === "PAUSED")) {
@@ -448,8 +459,8 @@
             <!-- Progress Bar -->
             <div class="my-2">
               <div class="flex items-center justify-between text-[11px] font-mono text-slate-400 mb-1">
-                <span>Progress: <strong class="text-slate-200">${j.progress_pct || 0}%</strong></span>
-                <span>${j.elapsed_runtime_minutes || 0}m / ${j.estimated_runtime_minutes}m</span>
+                <span>Progress: <strong class="text-slate-200">${progressVal}%</strong></span>
+                <span>${elapsedVal}m / ${j.estimated_runtime_minutes}m</span>
               </div>
               <div class="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
                 <div class="bg-gradient-to-r ${isRunning ? 'from-teal-400 to-emerald-400' : (isPaused ? 'from-amber-400 to-orange-400' : 'from-slate-600 to-slate-500')} h-full rounded-full transition-all duration-300" style="width: ${j.progress_pct || 0}%"></div>
