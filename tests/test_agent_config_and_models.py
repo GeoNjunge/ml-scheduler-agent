@@ -20,7 +20,7 @@ def test_agent_config_defaults_and_env():
 
         cfg = AgentConfig.from_env()
         assert cfg.use_mock is True
-        assert cfg.model_name == "gemini-2.5-flash"
+        assert cfg.model_name == "gemini-3.5-flash"
 
         # Test explicit API key sets use_mock to False
         os.environ["GEMINI_API_KEY"] = "fake-test-key"

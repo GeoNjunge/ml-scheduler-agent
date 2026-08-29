@@ -1,19 +1,19 @@
 # Autonomous ML Workload Scheduler
-### *Agentic Infrastructure Orchestration via Gemini 2.5 Flash & Google Cloud Platform*
+### *Agentic Infrastructure Orchestration via Gemini 3.5 Flash & Google Cloud Platform*
 
 [![GCP Cloud Run](https://img.shields.io/badge/Google_Cloud_Run-Deploys_Serverless-4285F4?logo=google-cloud&logoColor=white)](https://cloud.google.com/run)
-[![Google ADK](https://img.shields.io/badge/Google_ADK-Gemini_2.5_Flash-34A853?logo=google&logoColor=white)](https://github.com/google/agent-development-kit)
+[![Google ADK](https://img.shields.io/badge/Google_ADK-Gemini_3.5_Flash-34A853?logo=google&logoColor=white)](https://github.com/google/agent-development-kit)
 [![Cloud Firestore](https://img.shields.io/badge/Cloud_Firestore-Audit_Memory-FFCA28?logo=firebase&logoColor=black)](https://cloud.google.com/firestore)
 [![Cloud Pub/Sub](https://img.shields.io/badge/Cloud_Pub%2FSub-Event_Ingress-EA4335?logo=google-cloud&logoColor=white)](https://cloud.google.com/pubsub)
 [![Cloud Workflows](https://img.shields.io/badge/Cloud_Workflows-Multi--Step_Orchestration-4285F4?logo=google-cloud&logoColor=white)](https://cloud.google.com/workflows)
-[![Tests](https://img.shields.io/badge/Tests-101%20Passed%20(100%25)-brightgreen?logo=pytest&logoColor=white)](file:///home/ubuntu/ml_hackathon_agent/tests)
+[![Tests](https://img.shields.io/badge/Tests-103%20Passed%20(100%25)-brightgreen?logo=pytest&logoColor=white)](file:///home/ubuntu/ml_hackathon_agent/tests)
 [![Category](https://img.shields.io/badge/Target_Category-Best_Multimodal_UX_($5k)-blueviolet)](#-target-award-category-best-multimodal-ux)
 
 ---
 
 ## 🌟 Executive Summary & Live Demo
 
-The **Autonomous ML Workload Scheduler** is a production-grade, closed-loop agentic control plane built with **Google Agent Development Kit (ADK)**, **Gemini 2.5 Flash**, and **Google Cloud Platform (GCP)**. It solves critical GPU/TPU infrastructure bottlenecks—including compute contention, SLA deadline breaches, and cascade CUDA Out-Of-Memory (OOM) failures—by autonomously perceiving cluster telemetry, reasoning over multi-factor priority policies, and executing verified multi-step preemption workflows with mathematical safety guarantees.
+The **Autonomous ML Workload Scheduler** is a production-grade, closed-loop agentic control plane built with **Google Agent Development Kit (ADK)**, **Gemini 3.5 Flash**, and **Google Cloud Platform (GCP)**. It solves critical GPU/TPU infrastructure bottlenecks—including compute contention, SLA deadline breaches, and cascade CUDA Out-Of-Memory (OOM) failures—by autonomously perceiving cluster telemetry, reasoning over multi-factor priority policies, and executing verified multi-step preemption workflows with mathematical safety guarantees.
 
 - 🌐 **Live Cloud Run Deployment:** [https://ml-scheduler-service-bavufav5ba-uc.a.run.app](https://ml-scheduler-service-bavufav5ba-uc.a.run.app)
 - 🖥️ **Local Dashboard UI:** `http://localhost:8000`
@@ -23,6 +23,8 @@ The **Autonomous ML Workload Scheduler** is a production-grade, closed-loop agen
 ---
 
 ## 🗺️ System Architecture Blueprint
+```mermaid
+```
 
 ```
                                   GCP Cloud Run Service
@@ -81,7 +83,7 @@ The **Autonomous ML Workload Scheduler** is a production-grade, closed-loop agen
 ### A. Zero Hand-Holding Autonomy (Autonomous Control Plane)
 Unlike passive chatbots that require human queries, the Autonomous ML Workload Scheduler operates as an **always-on, closed-loop infrastructure orchestrator**:
 - **Continuous Perception:** Passively ingests hardware telemetry (GPU VRAM, compute utilization, power draw, temperature, training loss curves) and cluster events via Google Cloud Pub/Sub.
-- **Autonomous Contention Resolution:** When an urgent LLM fine-tuning job (`job-llm-finetune-003`, `priority: CRITICAL`, `deadline: 15m`) arrives in a saturated cluster, Gemini 2.5 Flash evaluates preemption policies, identifies the optimal preemption candidate (e.g. low-priority batch embedding job `job-batch-embed-001`), and initiates an automated preemption pipeline without operator intervention.
+- **Autonomous Contention Resolution:** When an urgent LLM fine-tuning job (`job-llm-finetune-003`, `priority: CRITICAL`, `deadline: 15m`) arrives in a saturated cluster, Gemini 3.5 Flash evaluates preemption policies, identifies the optimal preemption candidate (e.g. low-priority batch embedding job `job-batch-embed-001`), and initiates an automated preemption pipeline without operator intervention.
 - **Target-Agnostic Execution:** Emits commands through an abstract `ClusterBackend` protocol, executing seamlessly across both our high-speed local simulator and real **Google Compute Engine VMs** running `/opt/ml-scheduler/daemon.py`.
 
 ### B. Real-World Friction Removed
@@ -99,7 +101,7 @@ Every autonomous incident resolution is executed and streamed across 7 formal op
 │  [1. EVENT_RECEIVED]      → Ingress from Cloud Pub/Sub with envelope & idempotency validation. │
 │  [2. AGENT_WAKEUP]        → Google ADK agent runner activated with correlation ID propagation. │
 │  [3. INSPECTING_CLUSTER]  → Introspection of compute node VRAM, CPU utilization, and SLA queue.│
-│  [4. GEMINI_REASONING]    → Gemini 2.5 Flash policy evaluation (urgency, protection, ranking). │
+│  [4. GEMINI_REASONING]    → Gemini 3.5 Flash policy evaluation (urgency, protection, ranking). │
 │  [5. WORKFLOW_TRIGGERED]  → Declarative Cloud Workflows execution dispatched (atomic rollback).│
 │  [6. ACTION_EXECUTED]     → Deterministic Scheduler applies mutations on VM daemon / simulator.│
 │  [7. STATE_VERIFIED]      → Post-action mathematical verification of invariants & state diffs. │
@@ -285,7 +287,7 @@ ml-scheduler-agent/
 │   ├── variables.tf                           # Terraform variable declarations
 │   └── outputs.tf                             # Output endpoints and service URLs
 ├── src/scheduler/
-│   ├── agent/                                 # Google ADK agent, Gemini 2.5 tools & config
+│   ├── agent/                                 # Google ADK agent, Gemini 3.5 tools & config
 │   ├── control_plane/                         # Deterministic safety authority & policies
 │   ├── compute_engine/                        # Compute Engine VM adapter & REST daemon
 │   ├── dashboard/                             # FastAPI SSE backend & 4-stream HTML UI
@@ -299,7 +301,7 @@ ml-scheduler-agent/
 │   ├── 03-codecrafters-walkthrough-part1-core-engine.md
 │   ├── 04-codecrafters-walkthrough-part2-cloud-and-ux.md
 │   └── 05-setup-environment-and-submission-guide.md
-└── tests/                                     # 101 comprehensive automated tests
+└── tests/                                     # 103 comprehensive automated tests
 ```
 
 ---

@@ -21,7 +21,7 @@ services:
       - WORKLOAD_BACKEND=gcp_vm
       - GCP_VM_BASE_URL=http://vm-node-daemon:8080
       - USE_MOCK_CLOUD_SERVICES=true
-      - GEMINI_MODEL=gemini-2.0-flash
+      - GEMINI_MODEL=gemini-3.5-flash
     depends_on:
       - vm-node-daemon
     restart: unless-stopped
