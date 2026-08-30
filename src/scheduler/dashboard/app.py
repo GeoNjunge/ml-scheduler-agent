@@ -48,6 +48,11 @@ class JobFailureTriggerRequest(BaseModel):
     correlation_id: Optional[str] = Field(default=None, description="Optional tracking correlation ID.")
 
 
+class JobCompleteTriggerRequest(BaseModel):
+    job_id: str = Field(..., description="Target job ID to mark completed.")
+    correlation_id: Optional[str] = Field(default=None, description="Optional tracking correlation ID.")
+
+
 # -----------------------------------------------------------------------------
 # Application Factory
 # -----------------------------------------------------------------------------
@@ -188,6 +193,18 @@ def create_dashboard_app(
             failure_reason=req.failure_reason,
             correlation_id=req.correlation_id,
         )
+
+    @app.post("/api/v1/scenarios/trigger_job_complete", tags=["Demo Scenarios"])
+    @app.post("/api/v1/complete_job", tags=["Demo Scenarios"])
+    def trigger_job_complete(request: JobCompleteTriggerRequest) -> Dict[str, Any]:
+        """Dispatches a completion event for an active job, freeing resources and auto-scheduling next workloads."""
+        res = manager.complete_job(
+            job_id=request.job_id,
+            correlation_id=request.correlation_id,
+        )
+        if not res:
+            raise HTTPException(status_code=404, detail=f"Job '{request.job_id}' not found or already completed.")
+        return res
 
     @app.post("/api/v1/scenarios/reset", tags=["Demo Scenarios"])
     @app.post("/api/v1/reset", tags=["Demo Scenarios"])

@@ -37,13 +37,30 @@ class JobPriority(IntEnum):
         if isinstance(val, cls):
             return val
         if isinstance(val, int):
+            if val == 1:
+                return cls.LOW
+            if val == 2:
+                return cls.MEDIUM
+            if val == 3:
+                return cls.HIGH
+            if val == 4:
+                return cls.CRITICAL
             return cls(val)
         if isinstance(val, str):
             val_upper = val.strip().upper()
             if val_upper in cls.__members__:
                 return cls[val_upper]
             try:
-                return cls(int(val))
+                int_val = int(val_upper)
+                if int_val == 1:
+                    return cls.LOW
+                if int_val == 2:
+                    return cls.MEDIUM
+                if int_val == 3:
+                    return cls.HIGH
+                if int_val == 4:
+                    return cls.CRITICAL
+                return cls(int_val)
             except ValueError:
                 pass
         raise ValueError(f"Invalid JobPriority: {val}")
@@ -99,6 +116,19 @@ class ResourceStatus(str, Enum):
     MAINTENANCE = "MAINTENANCE"
     OFFLINE = "OFFLINE"
 
+    @classmethod
+    def from_value(cls, val: "ResourceStatus | str") -> "ResourceStatus":
+        """Convert string to ResourceStatus with tolerance for SPIKE/SPIKED variants."""
+        if isinstance(val, cls):
+            return val
+        if isinstance(val, str):
+            val_upper = val.strip().upper()
+            if val_upper == "SPIKE":
+                return cls.SPIKED
+            if val_upper in cls.__members__:
+                return cls[val_upper]
+        return cls(val)
+
     @property
     def is_available(self) -> bool:
         """Return whether the resource can accept workloads."""
@@ -116,4 +146,5 @@ class EventType(str, Enum):
     JOB_CANCELLED = "JOB_CANCELLED"
     JOB_PRIORITY_CHANGED = "JOB_PRIORITY_CHANGED"
     RESOURCE_SPIKE = "RESOURCE_SPIKE"
+    RESOURCE_FREED = "RESOURCE_FREED"
     DEADLINE_APPROACHING = "DEADLINE_APPROACHING"

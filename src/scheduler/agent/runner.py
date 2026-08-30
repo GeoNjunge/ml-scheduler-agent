@@ -158,6 +158,47 @@ class AutonomousAgentRunner:
         job_id = highest_priority_job["id"]
         job_prio = highest_priority_job["priority"]
 
+        # Check if direct resume is possible
+        direct_resumes = [
+            a for a in valid_actions
+            if a["action"] == "resume_job" and a["job_id"] == job_id
+        ]
+        if direct_resumes:
+            target_res = direct_resumes[0].get("resource_id")
+            reasoning = (
+                f"Paused job '{job_id}' ({job_prio}) can be resumed directly on available resource '{target_res}'. "
+                "No preemption required."
+            )
+            resume_result = self.tool_map["resume_job"](job_id=job_id, resource_id=target_res)
+            actions_taken.append({"tool": "resume_job", "result": resume_result})
+
+            verif_result = self.tool_map["verify_job"](job_id=job_id)
+            actions_taken.append({"tool": "verify_job", "result": verif_result})
+
+            record = DecisionRecord(
+                triggering_event=triggering_event,
+                correlation_id=correlation_id,
+                observed_state=initial_state,
+                selected_action="resume_job",
+                affected_job_id=job_id,
+                affected_resource_id=target_res,
+                affected_job_ids=[job_id],
+                affected_resource_ids=[target_res] if target_res else [],
+                reasoning_summary=reasoning,
+                expected_outcome=f"Job '{job_id}' resumed on '{target_res}'.",
+                actual_outcome=f"Job '{job_id}' verified in RUNNING state.",
+                success=resume_result.get("success", False) and verif_result.get("success", False),
+                actions_taken=actions_taken,
+                timestamp=datetime.now(timezone.utc),
+            )
+            self.decision_history.append(record)
+            if self.storage_repository and hasattr(self.storage_repository, "decisions"):
+                try:
+                    self.storage_repository.decisions.save_decision(record)
+                except Exception as e:
+                    logger.debug(f"Could not persist decision record: {e}")
+            return record
+
         # Check if direct start is possible
         direct_starts = [
             a for a in valid_actions
@@ -185,6 +226,8 @@ class AutonomousAgentRunner:
                 selected_action="start_job",
                 affected_job_id=job_id,
                 affected_resource_id=target_res,
+                affected_job_ids=[job_id],
+                affected_resource_ids=[target_res] if target_res else [],
                 reasoning_summary=reasoning,
                 expected_outcome=f"Job '{job_id}' running on '{target_res}'.",
                 actual_outcome=f"Job '{job_id}' verified in RUNNING state.",
@@ -193,6 +236,11 @@ class AutonomousAgentRunner:
                 timestamp=datetime.now(timezone.utc),
             )
             self.decision_history.append(record)
+            if self.storage_repository and hasattr(self.storage_repository, "decisions"):
+                try:
+                    self.storage_repository.decisions.save_decision(record)
+                except Exception as e:
+                    logger.debug(f"Could not persist decision record: {e}")
             return record
 
         # Direct start not possible -> check preemption candidates
@@ -240,6 +288,8 @@ class AutonomousAgentRunner:
                 selected_action="preemption",
                 affected_job_id=job_id,
                 affected_resource_id=target_res,
+                affected_job_ids=[preempt_job_id, job_id],
+                affected_resource_ids=[target_res] if target_res else [],
                 reasoning_summary=reasoning,
                 expected_outcome=(
                     f"Job '{preempt_job_id}' paused, freeing '{target_res}'; "
@@ -254,6 +304,11 @@ class AutonomousAgentRunner:
                 timestamp=datetime.now(timezone.utc),
             )
             self.decision_history.append(record)
+            if self.storage_repository and hasattr(self.storage_repository, "decisions"):
+                try:
+                    self.storage_repository.decisions.save_decision(record)
+                except Exception as e:
+                    logger.debug(f"Could not persist decision record: {e}")
             return record
 
         # No valid starts or preemptions possible right now
@@ -268,6 +323,8 @@ class AutonomousAgentRunner:
             selected_action="wait",
             affected_job_id=job_id,
             affected_resource_id=None,
+            affected_job_ids=[job_id] if job_id else [],
+            affected_resource_ids=[],
             reasoning_summary=reasoning,
             expected_outcome="Job remains queued until running workloads complete or resources become available.",
             actual_outcome="No cluster mutation performed.",
@@ -276,6 +333,11 @@ class AutonomousAgentRunner:
             timestamp=datetime.now(timezone.utc),
         )
         self.decision_history.append(record)
+        if self.storage_repository and hasattr(self.storage_repository, "decisions"):
+            try:
+                self.storage_repository.decisions.save_decision(record)
+            except Exception as e:
+                logger.debug(f"Could not persist decision record: {e}")
         return record
 
     def _run_adk_gemini_cycle(
@@ -327,6 +389,8 @@ class AutonomousAgentRunner:
             selected_action="adk_gemini_autonomous_action",
             affected_job_id=primary_job_id,
             affected_resource_id=primary_res_id,
+            affected_job_ids=[j.id for j in running_jobs],
+            affected_resource_ids=[primary_res_id] if primary_res_id else [],
             reasoning_summary=reasoning_text,
             expected_outcome="ML workloads scheduled in compliance with priority and capacity rules.",
             actual_outcome="Cluster state verified following ADK agent execution.",
@@ -335,4 +399,9 @@ class AutonomousAgentRunner:
             timestamp=datetime.now(timezone.utc),
         )
         self.decision_history.append(record)
+        if self.storage_repository and hasattr(self.storage_repository, "decisions"):
+            try:
+                self.storage_repository.decisions.save_decision(record)
+            except Exception as e:
+                logger.debug(f"Could not persist decision record: {e}")
         return record

@@ -154,18 +154,23 @@ class DashboardStateManager:
     def tick(self, delta_seconds: float = 1.0) -> None:
         """Dynamically advance runtime execution progress for RUNNING jobs.
         PAUSED and QUEUED jobs maintain their exact state without incrementing.
+        When a job reaches 100% progress, complete_job is triggered to free the node and auto-schedule next jobs.
         """
         with self._lock:
             state = self.scheduler.inspect_cluster()
             # Simulation speedup factor: 1 real second = 0.25 simulated runtime minutes (15s per real sec)
             delta_mins = delta_seconds * 0.25
+            completed_job_ids = []
 
             for jid, job in state.jobs.items():
                 if job.status == JobStatus.RUNNING:
                     new_elapsed = job.elapsed_runtime_minutes + delta_mins
                     if new_elapsed >= job.estimated_runtime_minutes:
                         new_elapsed = job.estimated_runtime_minutes
-                    job.elapsed_runtime_minutes = round(new_elapsed, 3)
+                        job.elapsed_runtime_minutes = round(new_elapsed, 3)
+                        completed_job_ids.append(jid)
+                    else:
+                        job.elapsed_runtime_minutes = round(new_elapsed, 3)
 
                     # Keep simulator backend synchronized
                     if hasattr(self.scheduler.backend, "jobs") and jid in self.scheduler.backend.jobs:
@@ -173,6 +178,93 @@ class DashboardStateManager:
 
                     # Save to storage repository
                     self.storage_repo.jobs.save_job(job)
+
+            # Auto-complete finished jobs
+            for comp_jid in completed_job_ids:
+                try:
+                    self.complete_job(comp_jid)
+                except Exception as e:
+                    logger.debug(f"Auto-completion error for job {comp_jid}: {e}")
+
+    def complete_job(self, job_id: str, correlation_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Handle completion of a workload: transactionally set COMPLETED, release node, recalculate allocations,
+        persist to storage, and fire RESOURCE_FREED event so the agent can auto-schedule next queued jobs.
+        """
+        with self._lock:
+            state = self.scheduler.inspect_cluster()
+            if job_id not in state.jobs:
+                return None
+            job = state.jobs[job_id]
+            if job.status == JobStatus.COMPLETED:
+                return None
+
+            corr_id = correlation_id or f"corr-complete-{uuid.uuid4().hex[:8]}"
+            res_id = job.allocated_resource_id
+
+            # Update job state
+            job.status = JobStatus.COMPLETED
+            job.completed_at = datetime.now(timezone.utc)
+            job.elapsed_runtime_minutes = job.estimated_runtime_minutes
+
+            # Release node if allocated
+            if res_id and res_id in state.resources:
+                res = state.resources[res_id]
+                res.release_job()
+                if hasattr(self.scheduler.backend, "resources") and res_id in self.scheduler.backend.resources:
+                    self.scheduler.backend.resources[res_id].release_job()
+                self.storage_repo.resources.save_resource(res)
+
+            job.allocated_resource_id = None
+            if hasattr(self.scheduler.backend, "jobs") and job_id in self.scheduler.backend.jobs:
+                self.scheduler.backend.jobs[job_id] = job
+            self.storage_repo.jobs.save_job(job)
+
+            # Record activity chronicle for job completion
+            self.record_activity(
+                stage=ActivityStage.EVENT_RECEIVED,
+                stage_number=1,
+                title="Workload Completed & Resource Freed",
+                description=f"Job '{job_id}' ({job.name}) completed 100% training. Node '{res_id or 'N/A'}' freed and returned to cluster pool.",
+                correlation_id=corr_id,
+                status="SUCCESS",
+                details={"job_id": job_id, "freed_resource_id": res_id, "progress_pct": 100.0},
+            )
+
+            # Emit RESOURCE_FREED / JOB_COMPLETED event to auto-schedule waiting workloads
+            async_event = AsyncEvent(
+                event_type=AsyncEventType.RESOURCE_FREED,
+                correlation_id=corr_id,
+                payload={
+                    "job_id": job_id,
+                    "freed_resource_id": res_id,
+                    "event_type": "RESOURCE_FREED",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+
+            decision = None
+            try:
+                decision = self.event_processor.process_event(async_event)
+                if decision and decision.selected_action not in ("wait", "no_op"):
+                    self.record_activity(
+                        stage=ActivityStage.STATE_VERIFIED,
+                        stage_number=7,
+                        title=f"Auto-Scheduled on Freed Capacity: {decision.selected_action}",
+                        description=f"Autonomous agent scheduled '{decision.affected_job_id}' on freed node '{decision.affected_resource_id}'. Outcome: {decision.actual_outcome}",
+                        correlation_id=corr_id,
+                        status="SUCCESS",
+                        details={"decision": decision.to_dict()},
+                    )
+            except Exception as e:
+                logger.debug(f"Auto-schedule after completion notice: {e}")
+
+            self._sync_cluster_to_storage()
+            return {
+                "success": True,
+                "job_id": job_id,
+                "freed_resource_id": res_id,
+                "decision": decision.to_dict() if decision else None,
+            }
 
     def _start_background_ticker(self) -> None:
         """Start a background daemon thread that periodically advances running workload telemetry."""
@@ -256,7 +348,7 @@ class DashboardStateManager:
     # -------------------------------------------------------------------------
 
     def get_cluster_state(self) -> Dict[str, Any]:
-        """Fetch real-time cluster state snapshot with enhanced UX badges and gauges."""
+        """Fetch real-time cluster state snapshot with dynamic reducers and zero hardcoded metrics."""
         with self._lock:
             state = self.scheduler.inspect_cluster()
             state_dict = state.to_dict()
@@ -295,17 +387,29 @@ class DashboardStateManager:
                 r_dict["telemetry"] = self._get_node_telemetry(rid, r)
                 enriched_resources.append(r_dict)
 
-            # Recompute overall utilization if resource spikes are active
-            overall_util = dict(state_dict["overall_utilization"])
-            if self._active_resource_spikes:
-                tot_cpu_alloc = sum(r["allocated_cpu"] for r in enriched_resources)
-                tot_mem_alloc = sum(r["allocated_memory_gb"] for r in enriched_resources)
-                tot_cpu_cap = sum(r["cpu_capacity"] for r in enriched_resources)
-                tot_mem_cap = sum(r["memory_capacity_gb"] for r in enriched_resources)
-                overall_util["total_cpu_allocated"] = tot_cpu_alloc
-                overall_util["total_memory_allocated_gb"] = tot_mem_alloc
-                overall_util["cpu_utilization_pct"] = round((tot_cpu_alloc / tot_cpu_cap) * 100.0, 1) if tot_cpu_cap > 0 else 0.0
-                overall_util["memory_utilization_pct"] = round((tot_mem_alloc / tot_mem_cap) * 100.0, 1) if tot_mem_cap > 0 else 0.0
+            # Fully compute overall utilization dynamically via live reducers
+            tot_cpu_alloc = sum(float(r["allocated_cpu"]) for r in enriched_resources)
+            tot_cpu_cap = sum(float(r["cpu_capacity"]) for r in enriched_resources)
+            tot_gpu_alloc = sum(float(r["allocated_gpu"]) for r in enriched_resources)
+            tot_gpu_cap = sum(float(r["gpu_capacity"]) for r in enriched_resources)
+            tot_mem_alloc = sum(float(r["allocated_memory_gb"]) for r in enriched_resources)
+            tot_mem_cap = sum(float(r["memory_capacity_gb"]) for r in enriched_resources)
+
+            cpu_pct = round((tot_cpu_alloc / tot_cpu_cap) * 100.0, 1) if tot_cpu_cap > 0 else 0.0
+            gpu_pct = round((tot_gpu_alloc / tot_gpu_cap) * 100.0, 1) if tot_gpu_cap > 0 else 0.0
+            mem_pct = round((tot_mem_alloc / tot_mem_cap) * 100.0, 1) if tot_mem_cap > 0 else 0.0
+
+            overall_util = {
+                "total_cpu_allocated": tot_cpu_alloc,
+                "total_cpu_capacity": tot_cpu_cap,
+                "cpu_utilization_pct": cpu_pct,
+                "total_gpu_allocated": tot_gpu_alloc,
+                "total_gpu_capacity": tot_gpu_cap,
+                "gpu_utilization_pct": gpu_pct,
+                "total_memory_allocated_gb": tot_mem_alloc,
+                "total_memory_capacity_gb": tot_mem_cap,
+                "memory_utilization_pct": mem_pct,
+            }
 
             # Enrich jobs with priority colors and deadline urgency
             enriched_jobs = []
@@ -325,11 +429,40 @@ class DashboardStateManager:
                 j_dict["telemetry"] = self._get_job_telemetry(jid, j)
                 enriched_jobs.append(j_dict)
 
+            # Dynamic counts computed from current snapshot
+            total_nodes = len(enriched_resources)
+            active_nodes = sum(1 for r in enriched_resources if r["badge"] in ("BUSY", "SPIKE"))
+            idle_nodes = sum(1 for r in enriched_resources if r["badge"] == "IDLE")
+
+            running_jobs_count = sum(1 for j in state.jobs.values() if j.status == JobStatus.RUNNING)
+            queued_jobs_count = sum(1 for j in state.jobs.values() if j.status in (JobStatus.QUEUED, JobStatus.PENDING))
+            paused_jobs_count = sum(1 for j in state.jobs.values() if j.status == JobStatus.PAUSED)
+            completed_jobs_count = sum(1 for j in state.jobs.values() if j.status == JobStatus.COMPLETED)
+            failed_jobs_count = sum(1 for j in state.jobs.values() if j.status == JobStatus.FAILED)
+
+            counts = {
+                "total_nodes": total_nodes,
+                "active_nodes": active_nodes,
+                "idle_nodes": idle_nodes,
+                "running": running_jobs_count,
+                "queued": queued_jobs_count,
+                "paused": paused_jobs_count,
+                "completed": completed_jobs_count,
+                "failed": failed_jobs_count,
+                "total": len(state.jobs),
+                "running_jobs": running_jobs_count,
+                "queued_jobs": queued_jobs_count,
+                "paused_jobs": paused_jobs_count,
+                "completed_jobs": completed_jobs_count,
+                "failed_jobs": failed_jobs_count,
+                "total_jobs": len(state.jobs),
+            }
+
             return {
                 "current_time": state.current_time.isoformat(),
                 "summary": state.summary(),
                 "overall_utilization": overall_util,
-                "counts": state_dict["counts"],
+                "counts": counts,
                 "resources": enriched_resources,
                 "jobs": enriched_jobs,
                 "queue": state.queue,
@@ -521,6 +654,19 @@ class DashboardStateManager:
         """Trigger interactive scenario: Simulate sudden hardware resource contention / thermal spike."""
         with self._lock:
             corr_id = correlation_id or f"corr-spike-{uuid.uuid4().hex[:8]}"
+
+            # Mutate targeted node in resources and persist to storage
+            state = self.scheduler.inspect_cluster()
+            if resource_id in state.resources:
+                res = state.resources[resource_id]
+                res.status = ResourceStatus.SPIKED
+                res.cpu_utilization = cpu_spike_pct
+                res.memory_utilization = memory_spike_pct
+                res.allocated_cpu = round(res.cpu_capacity * (cpu_spike_pct / 100.0), 1)
+                res.allocated_memory_gb = round(res.memory_capacity_gb * (memory_spike_pct / 100.0), 1)
+                if hasattr(self.scheduler.backend, "resources") and resource_id in self.scheduler.backend.resources:
+                    self.scheduler.backend.resources[resource_id] = res
+                self.storage_repo.resources.save_resource(res)
 
             # Store active spike state so hardware cards reflect the spike metrics
             self._active_resource_spikes[resource_id] = {
@@ -782,6 +928,13 @@ class DashboardStateManager:
         try:
             state = self.scheduler.inspect_cluster()
             for res in state.resources.values():
+                if res.id in self._active_resource_spikes:
+                    spike = self._active_resource_spikes[res.id]
+                    res.status = ResourceStatus.SPIKED
+                    res.cpu_utilization = spike["cpu_pct"]
+                    res.memory_utilization = spike["mem_pct"]
+                    res.allocated_cpu = round(res.cpu_capacity * (spike["cpu_pct"] / 100.0), 1)
+                    res.allocated_memory_gb = round(res.memory_capacity_gb * (spike["mem_pct"] / 100.0), 1)
                 self.storage_repo.resources.save_resource(res)
             for job in state.jobs.values():
                 self.storage_repo.jobs.save_job(job)

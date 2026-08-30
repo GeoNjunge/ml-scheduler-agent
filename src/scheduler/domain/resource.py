@@ -168,42 +168,94 @@ class ComputeResource:
         if status is not None:
             self.status = status
 
+    @property
+    def capacity_cpu(self) -> float:
+        """Alias for cpu_capacity for Firestore schema compatibility."""
+        return self.cpu_capacity
+
+    @property
+    def capacity_gpu(self) -> float:
+        """Alias for gpu_capacity for Firestore schema compatibility."""
+        return self.gpu_capacity
+
+    @property
+    def vram_capacity_gb(self) -> float:
+        """Alias for memory_capacity_gb for Firestore schema compatibility."""
+        return self.memory_capacity_gb
+
+    @property
+    def vram_allocated_gb(self) -> float:
+        """Alias for allocated_memory_gb for Firestore schema compatibility."""
+        return self.allocated_memory_gb
+
+    @property
+    def active_job_id(self) -> Optional[str]:
+        """Alias for current_job_id for Firestore schema compatibility."""
+        return self.current_job_id
+
+    @active_job_id.setter
+    def active_job_id(self, val: Optional[str]) -> None:
+        self.current_job_id = val
+
+    @property
+    def gpu_type(self) -> str:
+        """Alias for resource_type string for Firestore schema compatibility."""
+        return self.resource_type.value if hasattr(self.resource_type, "value") else str(self.resource_type)
+
     def to_dict(self) -> Dict[str, Any]:
-        """Convert compute resource to serialized dictionary."""
+        """Convert compute resource to serialized dictionary with SSOT field aliases."""
+        r_type_val = self.resource_type.value if hasattr(self.resource_type, "value") else str(self.resource_type)
+        status_val = self.status.value if hasattr(self.status, "value") else str(self.status)
         return {
             "id": self.id,
-            "resource_type": self.resource_type.value,
+            "resource_type": r_type_val,
+            "gpu_type": r_type_val,
             "cpu_capacity": self.cpu_capacity,
+            "capacity_cpu": self.cpu_capacity,
             "memory_capacity_gb": self.memory_capacity_gb,
+            "vram_capacity_gb": self.memory_capacity_gb,
             "gpu_capacity": self.gpu_capacity,
+            "capacity_gpu": self.gpu_capacity,
             "cpu_utilization": self.cpu_utilization,
             "memory_utilization": self.memory_utilization,
             "gpu_utilization": self.gpu_utilization,
             "allocated_cpu": self.allocated_cpu,
             "allocated_memory_gb": self.allocated_memory_gb,
+            "vram_allocated_gb": self.allocated_memory_gb,
             "allocated_gpu": self.allocated_gpu,
             "available_cpu": self.available_cpu,
             "available_memory_gb": self.available_memory_gb,
             "available_gpu": self.available_gpu,
-            "status": self.status.value,
+            "status": status_val,
             "current_job_id": self.current_job_id,
+            "active_job_id": self.current_job_id,
         }
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ComputeResource":
-        """Construct ComputeResource domain instance from dictionary."""
+        """Construct ComputeResource domain instance from dictionary with flexible aliases."""
+        res_type = data.get("resource_type") or data.get("gpu_type")
+        cpu_cap = data.get("cpu_capacity") if data.get("cpu_capacity") is not None else data.get("capacity_cpu", 1.0)
+        mem_cap = data.get("memory_capacity_gb") if data.get("memory_capacity_gb") is not None else data.get("vram_capacity_gb", 4.0)
+        gpu_cap = data.get("gpu_capacity") if data.get("gpu_capacity") is not None else data.get("capacity_gpu", 0.0)
+        alloc_cpu = data.get("allocated_cpu", 0.0)
+        alloc_mem = data.get("allocated_memory_gb") if data.get("allocated_memory_gb") is not None else data.get("vram_allocated_gb", 0.0)
+        alloc_gpu = data.get("allocated_gpu") if data.get("allocated_gpu") is not None else data.get("vram_allocated_gpu", 0.0)
+        cur_job = data.get("current_job_id") if data.get("current_job_id") is not None else data.get("active_job_id")
+        status_val = data.get("status", "IDLE")
+
         return cls(
-            id=data["id"],
-            resource_type=ResourceType.from_value(data["resource_type"]),
-            cpu_capacity=float(data["cpu_capacity"]),
-            memory_capacity_gb=float(data["memory_capacity_gb"]),
-            gpu_capacity=float(data.get("gpu_capacity", 0.0)),
+            id=str(data["id"]),
+            resource_type=ResourceType.from_value(res_type) if res_type else ResourceType.CPU_STANDARD,
+            cpu_capacity=float(cpu_cap),
+            memory_capacity_gb=float(mem_cap),
+            gpu_capacity=float(gpu_cap),
             cpu_utilization=float(data.get("cpu_utilization", 0.0)),
             memory_utilization=float(data.get("memory_utilization", 0.0)),
             gpu_utilization=float(data.get("gpu_utilization", 0.0)),
-            status=ResourceStatus(data.get("status", "IDLE")),
-            current_job_id=data.get("current_job_id"),
-            allocated_cpu=float(data.get("allocated_cpu", 0.0)),
-            allocated_memory_gb=float(data.get("allocated_memory_gb", 0.0)),
-            allocated_gpu=float(data.get("allocated_gpu", 0.0)),
+            status=ResourceStatus.from_value(status_val) if status_val is not None else ResourceStatus.IDLE,
+            current_job_id=cur_job,
+            allocated_cpu=float(alloc_cpu),
+            allocated_memory_gb=float(alloc_mem),
+            allocated_gpu=float(alloc_gpu),
         )

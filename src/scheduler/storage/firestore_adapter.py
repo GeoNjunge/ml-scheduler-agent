@@ -76,7 +76,7 @@ class FirestoreJobRepository(JobRepository):
         if not doc.exists:
             return None
         data = doc.to_dict()
-        return Job(**data)
+        return Job.from_dict(data)
 
     def list_jobs(
         self,
@@ -93,7 +93,7 @@ class FirestoreJobRepository(JobRepository):
             val = priority.name if hasattr(priority, "name") else str(priority)
             query = query.where("priority", "==", val)
         docs = query.stream()
-        return [Job(**d.to_dict()) for d in docs]
+        return [Job.from_dict(d.to_dict()) for d in docs]
 
     def delete_job(self, job_id: str) -> bool:
         if self.client is None:
@@ -128,7 +128,7 @@ class FirestoreResourceRepository(ResourceRepository):
         if not doc.exists:
             return None
         data = doc.to_dict()
-        return ComputeResource(**data)
+        return ComputeResource.from_dict(data)
 
     def list_resources(
         self,
@@ -145,7 +145,7 @@ class FirestoreResourceRepository(ResourceRepository):
             val = status.value if hasattr(status, "value") else str(status)
             query = query.where("status", "==", val)
         docs = query.stream()
-        return [ComputeResource(**d.to_dict()) for d in docs]
+        return [ComputeResource.from_dict(d.to_dict()) for d in docs]
 
     def delete_resource(self, resource_id: str) -> bool:
         if self.client is None:
@@ -235,14 +235,14 @@ class FirestoreDecisionRepository(DecisionRepository):
         doc = self.client.collection(self.collection_name).document(decision_id).get()
         if not doc.exists:
             return None
-        return DecisionRecord(**doc.to_dict())
+        return DecisionRecord.from_dict(doc.to_dict())
 
     def get_job_decisions(self, job_id: str) -> List[DecisionRecord]:
         if self.client is None:
             raise RuntimeError("Firestore client is not initialized.")
         query = self.client.collection(self.collection_name).where("affected_job_ids", "array_contains", job_id)
         docs = query.stream()
-        return [DecisionRecord(**d.to_dict()) for d in docs]
+        return [DecisionRecord.from_dict(d.to_dict()) for d in docs]
 
     def list_decisions(
         self,
@@ -254,7 +254,7 @@ class FirestoreDecisionRepository(DecisionRepository):
         if correlation_id:
             query = query.where("correlation_id", "==", correlation_id)
         docs = query.stream()
-        return [DecisionRecord(**d.to_dict()) for d in docs]
+        return [DecisionRecord.from_dict(d.to_dict()) for d in docs]
 
 
 class FirestoreExecutionRepository(ExecutionRepository):

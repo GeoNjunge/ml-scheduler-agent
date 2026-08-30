@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 import uuid
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class DecisionRecord(BaseModel):
@@ -77,6 +77,52 @@ class DecisionRecord(BaseModel):
         description="Timestamp when the decision record was finalized.",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def handle_aliases(cls, data: Any) -> Any:
+        """Handle field aliases for Firestore and SSOT audit log schema compatibility."""
+        if isinstance(data, dict):
+            # Alias action -> selected_action
+            if "action" in data and "selected_action" not in data:
+                data["selected_action"] = data["action"]
+            elif "selected_action" in data and "action" not in data:
+                data["action"] = data["selected_action"]
+
+            # Alias rationale -> reasoning_summary
+            if "rationale" in data and "reasoning_summary" not in data:
+                data["reasoning_summary"] = data["rationale"]
+            elif "reasoning_summary" in data and "rationale" not in data:
+                data["rationale"] = data["reasoning_summary"]
+
+            # Alias trigger -> triggering_event
+            if "trigger" in data and "triggering_event" not in data:
+                data["triggering_event"] = data["trigger"]
+            elif "triggering_event" in data and "trigger" not in data:
+                data["trigger"] = data["triggering_event"]
+
+            # Parse string timestamp if present
+            if "timestamp" in data and isinstance(data["timestamp"], str):
+                try:
+                    data["timestamp"] = datetime.fromisoformat(data["timestamp"])
+                except Exception:
+                    pass
+        return data
+
+    @property
+    def action(self) -> str:
+        """Alias for selected_action."""
+        return self.selected_action
+
+    @property
+    def rationale(self) -> str:
+        """Alias for reasoning_summary."""
+        return self.reasoning_summary
+
+    @property
+    def trigger(self) -> str:
+        """Alias for triggering_event."""
+        return self.triggering_event
+
     def model_post_init(self, __context: Any) -> None:
         """Auto-populate affected ID lists and observed summary if not explicitly provided."""
         if self.affected_job_id and self.affected_job_id not in self.affected_job_ids:
@@ -93,7 +139,15 @@ class DecisionRecord(BaseModel):
             }
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert decision record to a serialized dictionary."""
+        """Convert decision record to a serialized dictionary with SSOT field aliases."""
         d = self.model_dump()
         d["timestamp"] = self.timestamp.isoformat()
+        d["action"] = self.selected_action
+        d["rationale"] = self.reasoning_summary
+        d["trigger"] = self.triggering_event
         return d
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "DecisionRecord":
+        """Construct DecisionRecord from dictionary."""
+        return cls(**data)

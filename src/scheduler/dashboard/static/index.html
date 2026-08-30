@@ -129,14 +129,14 @@
           <div class="bg-slate-950/80 border border-slate-800/80 rounded-xl p-3.5 flex flex-col justify-between">
             <div class="flex items-center justify-between text-xs text-slate-400 mb-1">
               <span class="font-semibold text-slate-300">GPU Allocation</span>
-              <span id="gpu-pct-text" class="font-mono text-teal-400 font-bold">100%</span>
+              <span id="gpu-pct-text" class="font-mono text-teal-400 font-bold">--%</span>
             </div>
             <div class="w-full bg-slate-800 h-2.5 rounded-full overflow-hidden mb-2">
-              <div id="gpu-progress-bar" class="bg-gradient-to-r from-teal-500 to-emerald-400 h-full rounded-full transition-all duration-500" style="width: 100%"></div>
+              <div id="gpu-progress-bar" class="bg-gradient-to-r from-teal-500 to-emerald-400 h-full rounded-full transition-all duration-500" style="width: 0%"></div>
             </div>
             <div class="text-[11px] font-mono text-slate-500 flex justify-between">
               <span>Allocated:</span>
-              <span id="gpu-raw-text" class="text-slate-300">2.0 / 2.0 GPUs</span>
+              <span id="gpu-raw-text" class="text-slate-300">-- / -- GPUs</span>
             </div>
           </div>
 
@@ -144,14 +144,14 @@
           <div class="bg-slate-950/80 border border-slate-800/80 rounded-xl p-3.5 flex flex-col justify-between">
             <div class="flex items-center justify-between text-xs text-slate-400 mb-1">
               <span class="font-semibold text-slate-300">CPU Cores</span>
-              <span id="cpu-pct-text" class="font-mono text-cyan-400 font-bold">21.4%</span>
+              <span id="cpu-pct-text" class="font-mono text-cyan-400 font-bold">--%</span>
             </div>
             <div class="w-full bg-slate-800 h-2.5 rounded-full overflow-hidden mb-2">
-              <div id="cpu-progress-bar" class="bg-gradient-to-r from-cyan-500 to-blue-500 h-full rounded-full transition-all duration-500" style="width: 21.4%"></div>
+              <div id="cpu-progress-bar" class="bg-gradient-to-r from-cyan-500 to-blue-500 h-full rounded-full transition-all duration-500" style="width: 0%"></div>
             </div>
             <div class="text-[11px] font-mono text-slate-500 flex justify-between">
               <span>Allocated:</span>
-              <span id="cpu-raw-text" class="text-slate-300">12.0 / 56.0 Cores</span>
+              <span id="cpu-raw-text" class="text-slate-300">-- / -- Cores</span>
             </div>
           </div>
 
@@ -159,14 +159,14 @@
           <div class="bg-slate-950/80 border border-slate-800/80 rounded-xl p-3.5 flex flex-col justify-between">
             <div class="flex items-center justify-between text-xs text-slate-400 mb-1">
               <span class="font-semibold text-slate-300">VRAM & Memory</span>
-              <span id="ram-pct-text" class="font-mono text-indigo-400 font-bold">15.4%</span>
+              <span id="ram-pct-text" class="font-mono text-indigo-400 font-bold">--%</span>
             </div>
             <div class="w-full bg-slate-800 h-2.5 rounded-full overflow-hidden mb-2">
-              <div id="ram-progress-bar" class="bg-gradient-to-r from-indigo-500 to-purple-500 h-full rounded-full transition-all duration-500" style="width: 15.4%"></div>
+              <div id="ram-progress-bar" class="bg-gradient-to-r from-indigo-500 to-purple-500 h-full rounded-full transition-all duration-500" style="width: 0%"></div>
             </div>
             <div class="text-[11px] font-mono text-slate-500 flex justify-between">
               <span>Allocated:</span>
-              <span id="ram-raw-text" class="text-slate-300">64 / 416 GB</span>
+              <span id="ram-raw-text" class="text-slate-300">-- / -- GB</span>
             </div>
           </div>
         </div>
@@ -416,11 +416,17 @@
       // 3. Workload State Machine & Queue
       const jobs = state.jobs || [];
       const counts = state.counts || {};
+      const runningCount = counts.running !== undefined ? counts.running : (counts.running_jobs || 0);
+      const pausedCount = counts.paused !== undefined ? counts.paused : (counts.paused_jobs || 0);
+      const queuedCount = counts.queued !== undefined ? counts.queued : (counts.queued_jobs || 0);
+      const completedCount = counts.completed !== undefined ? counts.completed : (counts.completed_jobs || 0);
+
       const jobCountsDiv = document.getElementById("job-counts-pills");
       jobCountsDiv.innerHTML = `
-        <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">${counts.running || 0} Running</span>
-        <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20">${counts.paused || 0} Paused</span>
-        <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">${counts.queued || 0} Queued</span>
+        <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">${runningCount} Running</span>
+        <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20">${pausedCount} Paused</span>
+        <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">${queuedCount} Queued</span>
+        ${completedCount > 0 ? `<span class="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-500/10 text-purple-400 border border-purple-500/20">${completedCount} Completed</span>` : ''}
       `;
 
       const workloadsContainer = document.getElementById("workloads-container");

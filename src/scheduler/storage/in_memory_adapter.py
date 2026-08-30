@@ -29,7 +29,7 @@ class InMemoryJobRepository(JobRepository):
 
     def save_job(self, job: Union[Job, Dict[str, Any]]) -> str:
         if isinstance(job, dict):
-            job_obj = Job(**job)
+            job_obj = Job.from_dict(job)
         else:
             job_obj = job
         self._jobs[job_obj.id] = job_obj
@@ -48,7 +48,7 @@ class InMemoryJobRepository(JobRepository):
             target_status = JobStatus(status) if isinstance(status, str) else status
             result = [j for j in result if j.status == target_status]
         if priority:
-            target_prio = JobPriority(priority) if isinstance(priority, str) else priority
+            target_prio = JobPriority.from_value(priority) if isinstance(priority, (str, int)) else priority
             result = [j for j in result if j.priority == target_prio]
         return result
 
@@ -67,7 +67,7 @@ class InMemoryResourceRepository(ResourceRepository):
 
     def save_resource(self, resource: Union[ComputeResource, Dict[str, Any]]) -> str:
         if isinstance(resource, dict):
-            res_obj = ComputeResource(**resource)
+            res_obj = ComputeResource.from_dict(resource)
         else:
             res_obj = resource
         self._resources[res_obj.id] = res_obj
@@ -83,7 +83,7 @@ class InMemoryResourceRepository(ResourceRepository):
     ) -> List[ComputeResource]:
         result = list(self._resources.values())
         if resource_type:
-            target_type = ResourceType(resource_type) if isinstance(resource_type, str) else resource_type
+            target_type = ResourceType.from_value(resource_type) if isinstance(resource_type, str) else resource_type
             result = [r for r in result if r.resource_type == target_type]
         if status:
             target_status = ResourceStatus(status) if isinstance(status, str) else status
@@ -147,7 +147,7 @@ class InMemoryDecisionRepository(DecisionRepository):
 
     def save_decision(self, decision: Union[DecisionRecord, Dict[str, Any]]) -> str:
         if isinstance(decision, dict):
-            rec = DecisionRecord(**decision)
+            rec = DecisionRecord.from_dict(decision)
         else:
             rec = decision
         self._decisions[rec.decision_id] = rec

@@ -85,6 +85,11 @@ class Job:
         return min(100.0, max(0.0, round(pct, 2)))
 
     @property
+    def priority_value(self) -> int:
+        """Return integer weight of job priority (e.g. 10, 20, 30, 40)."""
+        return self.priority.value if hasattr(self.priority, "value") else int(self.priority)
+
+    @property
     def is_terminal(self) -> bool:
         """Check if job has finished in a terminal state."""
         return self.status.is_terminal
@@ -110,15 +115,35 @@ class Job:
             or self.remaining_runtime_minutes > time_to_deadline_minutes
         )
 
+    @property
+    def assigned_node(self) -> Optional[str]:
+        """Alias for allocated_resource_id for Firestore schema compatibility."""
+        return self.allocated_resource_id
+
+    @assigned_node.setter
+    def assigned_node(self, val: Optional[str]) -> None:
+        self.allocated_resource_id = val
+
+    @property
+    def required_resource_type(self) -> str:
+        """Alias for workload_type string for Firestore schema compatibility."""
+        return self.workload_type.value if hasattr(self.workload_type, "value") else str(self.workload_type)
+
     def to_dict(self) -> Dict[str, Any]:
-        """Convert job to serialized dictionary."""
+        """Convert job to serialized dictionary with SSOT field aliases."""
+        w_type_val = self.workload_type.value if hasattr(self.workload_type, "value") else str(self.workload_type)
+        status_val = self.status.value if hasattr(self.status, "value") else str(self.status)
+        prio_name = self.priority.name if hasattr(self.priority, "name") else str(self.priority)
+        prio_val = self.priority.value if hasattr(self.priority, "value") else int(self.priority)
+
         return {
             "id": self.id,
             "name": self.name,
-            "workload_type": self.workload_type.value,
-            "status": self.status.value,
-            "priority": self.priority.name,
-            "priority_value": self.priority.value,
+            "workload_type": w_type_val,
+            "required_resource_type": w_type_val,
+            "status": status_val,
+            "priority": prio_name,
+            "priority_value": prio_val,
             "cpu_required": self.cpu_required,
             "memory_required_gb": self.memory_required_gb,
             "gpu_required": self.gpu_required,
@@ -132,31 +157,50 @@ class Job:
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
             "failure_reason": self.failure_reason,
             "allocated_resource_id": self.allocated_resource_id,
+            "assigned_node": self.allocated_resource_id,
         }
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Job":
-        """Construct Job domain instance from dictionary."""
-        deadline = datetime.fromisoformat(data["deadline"]) if data.get("deadline") else None
-        submitted_at = datetime.fromisoformat(data["submitted_at"]) if data.get("submitted_at") else None
-        started_at = datetime.fromisoformat(data["started_at"]) if data.get("started_at") else None
-        completed_at = datetime.fromisoformat(data["completed_at"]) if data.get("completed_at") else None
+        """Construct Job domain instance from dictionary with flexible aliases."""
+        deadline = None
+        if data.get("deadline"):
+            deadline = data["deadline"] if isinstance(data["deadline"], datetime) else datetime.fromisoformat(data["deadline"])
+        submitted_at = None
+        if data.get("submitted_at"):
+            submitted_at = data["submitted_at"] if isinstance(data["submitted_at"], datetime) else datetime.fromisoformat(data["submitted_at"])
+        started_at = None
+        if data.get("started_at"):
+            started_at = data["started_at"] if isinstance(data["started_at"], datetime) else datetime.fromisoformat(data["started_at"])
+        completed_at = None
+        if data.get("completed_at"):
+            completed_at = data["completed_at"] if isinstance(data["completed_at"], datetime) else datetime.fromisoformat(data["completed_at"])
+
+        w_type = data.get("workload_type") or data.get("required_resource_type") or WorkloadType.TRAINING
+        allocated_res = data.get("allocated_resource_id") if data.get("allocated_resource_id") is not None else data.get("assigned_node")
+        prio_val = data.get("priority", "MEDIUM")
+
+        est_runtime = float(data.get("estimated_runtime_minutes", 60.0))
+        elapsed_runtime = float(data.get("elapsed_runtime_minutes", 0.0))
+        if "progress_pct" in data and "elapsed_runtime_minutes" not in data:
+            pct = float(data["progress_pct"])
+            elapsed_runtime = (pct / 100.0) * est_runtime
 
         return cls(
-            id=data["id"],
-            name=data["name"],
-            workload_type=WorkloadType.from_value(data["workload_type"]),
+            id=str(data["id"]),
+            name=str(data["name"]),
+            workload_type=WorkloadType.from_value(w_type),
             status=JobStatus(data.get("status", "PENDING")),
-            priority=JobPriority.from_value(data.get("priority", "MEDIUM")),
+            priority=JobPriority.from_value(prio_val),
             cpu_required=float(data.get("cpu_required", 1.0)),
             memory_required_gb=float(data.get("memory_required_gb", 4.0)),
             gpu_required=float(data.get("gpu_required", 0.0)),
-            estimated_runtime_minutes=float(data.get("estimated_runtime_minutes", 60.0)),
+            estimated_runtime_minutes=est_runtime,
             deadline=deadline,
             submitted_at=submitted_at,
             started_at=started_at,
             completed_at=completed_at,
             failure_reason=data.get("failure_reason"),
-            allocated_resource_id=data.get("allocated_resource_id"),
-            elapsed_runtime_minutes=float(data.get("elapsed_runtime_minutes", 0.0)),
+            allocated_resource_id=allocated_res,
+            elapsed_runtime_minutes=elapsed_runtime,
         )
