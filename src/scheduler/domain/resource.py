@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional
 import uuid
 
-from .enums import ResourceStatus, ResourceType
+from .enums import ExecutionMode, ProviderType, ResourceStatus, ResourceType
 from .exceptions import ResourceCapacityError, ResourceUnavailableError, ValidationError
 
 
@@ -28,6 +28,12 @@ class ComputeResource:
     allocated_memory_gb: float = 0.0
     allocated_gpu: float = 0.0
 
+    # Dynamic Compute Management fields
+    provider_type: ProviderType = ProviderType.SIMULATED
+    execution_mode: ExecutionMode = ExecutionMode.SIMULATED
+    vram_gb: float = 0.0
+    cpu_cores: float = 0.0
+
     def __post_init__(self) -> None:
         """Validate and normalize fields."""
         if not self.id:
@@ -37,7 +43,13 @@ class ComputeResource:
             self.resource_type = ResourceType.from_value(self.resource_type)
 
         if isinstance(self.status, str):
-            self.status = ResourceStatus(self.status)
+            self.status = ResourceStatus.from_value(self.status)
+
+        if isinstance(self.provider_type, str):
+            self.provider_type = ProviderType.from_value(self.provider_type)
+
+        if isinstance(self.execution_mode, str):
+            self.execution_mode = ExecutionMode.from_value(self.execution_mode)
 
         self.cpu_capacity = float(self.cpu_capacity)
         self.memory_capacity_gb = float(self.memory_capacity_gb)
@@ -48,6 +60,18 @@ class ComputeResource:
         self.allocated_cpu = float(self.allocated_cpu)
         self.allocated_memory_gb = float(self.allocated_memory_gb)
         self.allocated_gpu = float(self.allocated_gpu)
+
+        if self.cpu_cores <= 0.0:
+            self.cpu_cores = self.cpu_capacity
+        else:
+            self.cpu_cores = float(self.cpu_cores)
+
+        if self.vram_gb <= 0.0 and self.gpu_capacity > 0:
+            # Default vram_gb derived from GPU type / memory if not explicitly provided
+            self.vram_gb = self.memory_capacity_gb
+        else:
+            self.vram_gb = float(self.vram_gb)
+
 
         if self.cpu_capacity <= 0:
             raise ValidationError(f"cpu_capacity must be positive, got {self.cpu_capacity}")
@@ -226,6 +250,8 @@ class ComputeResource:
         """Convert compute resource to serialized dictionary with SSOT field aliases."""
         r_type_val = self.resource_type.value if hasattr(self.resource_type, "value") else str(self.resource_type)
         status_val = self.status.value if hasattr(self.status, "value") else str(self.status)
+        prov_val = self.provider_type.value if hasattr(self.provider_type, "value") else str(self.provider_type)
+        exec_val = self.execution_mode.value if hasattr(self.execution_mode, "value") else str(self.execution_mode)
         return {
             "id": self.id,
             "node_id": self.id,
@@ -233,9 +259,11 @@ class ComputeResource:
             "gpu_type": r_type_val,
             "cpu_capacity": self.cpu_capacity,
             "capacity_cpu": self.cpu_capacity,
+            "cpu_cores": self.cpu_cores,
             "memory_capacity_gb": self.memory_capacity_gb,
             "vram_capacity_gb": self.memory_capacity_gb,
             "ram_capacity_gb": self.memory_capacity_gb,
+            "vram_gb": self.vram_gb,
             "gpu_capacity": self.gpu_capacity,
             "capacity_gpu": self.gpu_capacity,
             "cpu_utilization": self.cpu_utilization,
@@ -251,6 +279,8 @@ class ComputeResource:
             "available_memory_gb": self.available_memory_gb,
             "available_gpu": self.available_gpu,
             "status": status_val,
+            "provider_type": prov_val,
+            "execution_mode": exec_val,
             "current_job_id": self.current_job_id,
             "active_job_id": self.current_job_id,
         }
@@ -259,12 +289,20 @@ class ComputeResource:
     def from_dict(cls, data: Dict[str, Any]) -> "ComputeResource":
         """Construct ComputeResource domain instance from dictionary with flexible aliases."""
         res_type = data.get("resource_type") or data.get("gpu_type")
-        cpu_cap = data.get("cpu_capacity") if data.get("cpu_capacity") is not None else data.get("capacity_cpu", 1.0)
+        cpu_cap = (
+            data.get("cpu_capacity")
+            if data.get("cpu_capacity") is not None
+            else data.get("capacity_cpu")
+            if data.get("capacity_cpu") is not None
+            else data.get("cpu_cores", 1.0)
+        )
         mem_cap = (
             data.get("memory_capacity_gb")
             if data.get("memory_capacity_gb") is not None
             else data.get("vram_capacity_gb")
             if data.get("vram_capacity_gb") is not None
+            else data.get("vram_gb")
+            if data.get("vram_gb") is not None
             else data.get("ram_capacity_gb", 4.0)
         )
         gpu_cap = data.get("gpu_capacity") if data.get("gpu_capacity") is not None else data.get("capacity_gpu", 0.0)
@@ -287,6 +325,10 @@ class ComputeResource:
         )
 
         res_id = str(data.get("id") or data.get("node_id"))
+        prov_type = data.get("provider_type", "SIMULATED")
+        exec_mode = data.get("execution_mode", "SIMULATED")
+        vram_gb = data.get("vram_gb", 0.0)
+        cpu_cores = data.get("cpu_cores", float(cpu_cap))
 
         return cls(
             id=res_id,
@@ -302,4 +344,8 @@ class ComputeResource:
             allocated_cpu=float(alloc_cpu),
             allocated_memory_gb=float(alloc_mem),
             allocated_gpu=float(alloc_gpu),
+            provider_type=ProviderType.from_value(prov_type),
+            execution_mode=ExecutionMode.from_value(exec_mode),
+            vram_gb=float(vram_gb),
+            cpu_cores=float(cpu_cores),
         )

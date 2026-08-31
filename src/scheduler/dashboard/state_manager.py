@@ -478,6 +478,98 @@ class DashboardStateManager:
         state = self.get_cluster_state()
         return state["resources"]
 
+    def register_compute_node(self, node_data: Any) -> Dict[str, Any]:
+        """Dynamically register a new compute node spec at runtime without hardcoding."""
+        with self._lock:
+            from ..compute_engine.registry import ComputeNodeSpec
+            from ..domain.resource import ComputeResource
+
+            if isinstance(node_data, ComputeNodeSpec):
+                res = node_data.to_compute_resource()
+            elif isinstance(node_data, dict):
+                if "node_id" in node_data and "gpu_type" in node_data:
+                    spec = ComputeNodeSpec(**node_data)
+                    res = spec.to_compute_resource()
+                else:
+                    res = ComputeResource.from_dict(node_data)
+            else:
+                res = node_data
+
+            # Add to backend
+            if hasattr(self.scheduler.backend, "register_node"):
+                self.scheduler.backend.register_node(res)
+            elif hasattr(self.scheduler.backend, "add_resource"):
+                self.scheduler.backend.add_resource(res)
+
+            # Persist to storage repository
+            self.storage_repo.resources.save_resource(res)
+
+            # Record activity chronicle
+            self.record_activity(
+                stage=ActivityStage.ACTION_EXECUTED,
+                stage_number=6,
+                title="Dynamic Compute Node Registered",
+                description=f"Registered compute node '{res.id}' ({res.resource_type.value}, CPU: {res.cpu_capacity}, RAM: {res.memory_capacity_gb}GB, Provider: {res.provider_type.value}, Mode: {res.execution_mode.value})",
+                correlation_id=f"corr-node-reg-{uuid.uuid4().hex[:6]}",
+                status="SUCCESS",
+                details=res.to_dict(),
+            )
+
+            self._sync_cluster_to_storage()
+            return res.to_dict()
+
+    def list_compute_nodes(self) -> List[Dict[str, Any]]:
+        """List all registered compute nodes and real-time metrics."""
+        with self._lock:
+            state = self.scheduler.inspect_cluster()
+            return [res.to_dict() for res in state.resources.values()]
+
+    def set_execution_mode(self, mode: str, node_id: Optional[str] = None) -> Dict[str, Any]:
+        """Toggle execution mode globally or per-node between SIMULATED and REAL_GCP."""
+        with self._lock:
+            result = {}
+            if hasattr(self.scheduler.backend, "set_execution_mode"):
+                result = self.scheduler.backend.set_execution_mode(mode=mode, node_id=node_id)
+            else:
+                from ..domain.enums import ExecutionMode, ProviderType
+                parsed_mode = ExecutionMode.from_value(mode)
+                p_type = ProviderType.GCP if parsed_mode == ExecutionMode.REAL_GCP else ProviderType.SIMULATED
+                state = self.scheduler.inspect_cluster()
+                if node_id and node_id in state.resources:
+                    res = state.resources[node_id]
+                    res.execution_mode = parsed_mode
+                    res.provider_type = p_type
+                    self.storage_repo.resources.save_resource(res)
+                    result = {
+                        "scope": "node",
+                        "node_id": node_id,
+                        "execution_mode": parsed_mode.value,
+                        "provider_type": p_type.value,
+                    }
+                else:
+                    for res in state.resources.values():
+                        res.execution_mode = parsed_mode
+                        res.provider_type = p_type
+                        self.storage_repo.resources.save_resource(res)
+                    result = {
+                        "scope": "global",
+                        "execution_mode": parsed_mode.value,
+                        "nodes_updated": len(state.resources),
+                    }
+
+            self.record_activity(
+                stage=ActivityStage.ACTION_EXECUTED,
+                stage_number=6,
+                title="Compute Execution Mode Toggled",
+                description=f"Execution mode toggled to {result.get('execution_mode')} (scope: {result.get('scope', 'global')})",
+                correlation_id=f"corr-mode-toggle-{uuid.uuid4().hex[:6]}",
+                status="SUCCESS",
+                details=result,
+            )
+            self._sync_cluster_to_storage()
+            return result
+
+
     def get_decisions(
         self,
         correlation_id: Optional[str] = None,

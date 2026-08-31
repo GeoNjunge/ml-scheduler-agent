@@ -112,6 +112,7 @@ class ResourceStatus(str, Enum):
     """Status of a compute resource."""
     IDLE = "IDLE"
     BUSY = "BUSY"
+    PAUSED = "PAUSED"
     SPIKED = "SPIKED"
     MAINTENANCE = "MAINTENANCE"
     OFFLINE = "OFFLINE"
@@ -135,6 +136,48 @@ class ResourceStatus(str, Enum):
         return self in (ResourceStatus.IDLE, ResourceStatus.BUSY)
 
 
+class ProviderType(str, Enum):
+    """Compute provider types for compute nodes."""
+    SIMULATED = "SIMULATED"
+    GCP = "GCP"
+
+    @classmethod
+    def from_value(cls, val: "ProviderType | str") -> "ProviderType":
+        """Convert string to ProviderType with aliases."""
+        if isinstance(val, cls):
+            return val
+        if isinstance(val, str):
+            val_upper = val.strip().upper()
+            if val_upper in ("REAL_GCP", "GCP", "GCP_VM", "COMPUTE_ENGINE"):
+                return cls.GCP
+            if val_upper in ("SIMULATED", "SIM", "LOCAL"):
+                return cls.SIMULATED
+            if val_upper in cls.__members__:
+                return cls[val_upper]
+        return cls(val)
+
+
+class ExecutionMode(str, Enum):
+    """Execution mode toggle for cluster/node workloads."""
+    SIMULATED = "SIMULATED"
+    REAL_GCP = "REAL_GCP"
+
+    @classmethod
+    def from_value(cls, val: "ExecutionMode | str") -> "ExecutionMode":
+        """Convert string to ExecutionMode with aliases."""
+        if isinstance(val, cls):
+            return val
+        if isinstance(val, str):
+            val_upper = val.strip().upper()
+            if val_upper in ("GCP", "REAL_GCP", "GCP_VM", "COMPUTE_ENGINE"):
+                return cls.REAL_GCP
+            if val_upper in ("SIMULATED", "SIM", "LOCAL"):
+                return cls.SIMULATED
+            if val_upper in cls.__members__:
+                return cls[val_upper]
+        return cls(val)
+
+
 class EventType(str, Enum):
     """Types of cluster and job events."""
     JOB_SUBMITTED = "JOB_SUBMITTED"
@@ -148,3 +191,4 @@ class EventType(str, Enum):
     RESOURCE_SPIKE = "RESOURCE_SPIKE"
     RESOURCE_FREED = "RESOURCE_FREED"
     DEADLINE_APPROACHING = "DEADLINE_APPROACHING"
+

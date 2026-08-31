@@ -180,6 +180,67 @@ def create_scheduler_tools(
         )
         return workflow_res.to_dict()
 
+    def register_compute_node(
+        node_id: str,
+        gpu_type: str = "CPU_STANDARD",
+        vram_gb: float = 0.0,
+        cpu_cores: float = 4.0,
+        memory_gb: float = 16.0,
+        status: str = "IDLE",
+        provider_type: str = "SIMULATED",
+        execution_mode: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Dynamically register a new compute node specification in the cluster without hardcoding.
+
+        Args:
+            node_id: The unique identifier for the compute node.
+            gpu_type: Accelerator type (e.g. GPU_A100_80GB, GPU_V100_32GB, GPU_T4_16GB, CPU_STANDARD).
+            vram_gb: VRAM capacity in GB.
+            cpu_cores: Allocatable CPU cores.
+            memory_gb: System RAM capacity in GB.
+            status: Initial node status ('IDLE', 'BUSY', 'PAUSED', 'OFFLINE', 'MAINTENANCE').
+            provider_type: Backend provider ('SIMULATED' or 'GCP').
+            execution_mode: Execution mode ('SIMULATED' or 'REAL_GCP'). Defaults to global mode.
+        """
+        from ..compute_engine.registry import ComputeNodeSpec
+        spec = ComputeNodeSpec(
+            node_id=node_id,
+            gpu_type=gpu_type,
+            vram_gb=vram_gb,
+            cpu_cores=cpu_cores,
+            memory_gb=memory_gb,
+            status=status,
+            provider_type=provider_type,
+            execution_mode=execution_mode,
+        )
+        if hasattr(scheduler.backend, "register_node"):
+            res = scheduler.backend.register_node(spec)
+            return res.to_dict()
+        elif hasattr(scheduler.backend, "add_resource"):
+            res = spec.to_compute_resource()
+            scheduler.backend.add_resource(res)
+            return res.to_dict()
+        return {"error": "Backend does not support dynamic node registration."}
+
+    def list_compute_nodes() -> List[Dict[str, Any]]:
+        """List all registered compute nodes, hardware specifications, and real-time utilization."""
+        state = scheduler.inspect_cluster()
+        return [res.to_dict() for res in state.resources.values()]
+
+    def toggle_compute_mode(
+        execution_mode: str,
+        node_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Toggle compute execution mode between 'SIMULATED' and 'REAL_GCP' globally or for a specific node.
+
+        Args:
+            execution_mode: Target execution mode ('SIMULATED' or 'REAL_GCP').
+            node_id: Optional target node ID (if omitted, toggles globally).
+        """
+        if hasattr(scheduler.backend, "set_execution_mode"):
+            return scheduler.backend.set_execution_mode(mode=execution_mode, node_id=node_id)
+        return {"error": "Backend does not support execution mode toggling."}
+
     return [
         get_cluster_state,
         get_pending_jobs,
@@ -194,4 +255,8 @@ def create_scheduler_tools(
         get_valid_actions,
         execute_reschedule_workflow,
         execute_failure_recovery_workflow,
+        register_compute_node,
+        list_compute_nodes,
+        toggle_compute_mode,
     ]
+

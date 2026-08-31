@@ -50,10 +50,14 @@ def test_tool_definitions_and_count(tools_setup):
         "get_valid_actions",
         "execute_reschedule_workflow",
         "execute_failure_recovery_workflow",
+        "register_compute_node",
+        "list_compute_nodes",
+        "toggle_compute_mode",
     ]
     for name in expected_tools:
         assert name in tools, f"Missing expected tool: {name}"
     assert len(tools) == len(expected_tools)
+
 
 
 def test_inspection_tools(tools_setup):

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 """Deterministic ML Workload and Compute Cluster Simulator."""
 
 from datetime import datetime, timedelta, timezone
@@ -7,12 +9,15 @@ import uuid
 from ..domain.cluster import ClusterState
 from ..domain.enums import (
     EventType,
+    ExecutionMode,
     JobPriority,
     JobStatus,
+    ProviderType,
     ResourceStatus,
     ResourceType,
     WorkloadType,
 )
+
 from ..domain.events import Event
 from ..domain.exceptions import (
     InvalidStateTransitionError,
@@ -85,8 +90,71 @@ class ClusterSimulator:
         return self.history
 
     # --------------------------------------------------------------------------
-    # Resource Management
+    # Resource & Dynamic Compute Management
     # --------------------------------------------------------------------------
+
+    def register_node(
+        self,
+        node_or_spec: Union[ComputeResource, Dict[str, Any]],
+    ) -> ComputeResource:
+        """Dynamically register a compute node or spec in the simulator."""
+        if isinstance(node_or_spec, ComputeResource):
+            resource = node_or_spec
+        elif isinstance(node_or_spec, dict):
+            resource = ComputeResource.from_dict(node_or_spec)
+        else:
+            resource = node_or_spec.to_compute_resource()
+
+        if resource.id in self.resources:
+            self.resources[resource.id] = resource
+            return resource
+
+        return self.add_resource(resource)
+
+    def list_nodes(self) -> List[ComputeResource]:
+        """List all registered compute nodes."""
+        return list(self.resources.values())
+
+    def get_node(self, node_id: str) -> ComputeResource:
+        """Retrieve a compute node by ID."""
+        return self.get_resource(node_id)
+
+    def set_execution_mode(
+        self,
+        mode: Union[ExecutionMode, str],
+        node_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Toggle execution mode globally or per-node in the simulator."""
+        from ..domain.enums import ExecutionMode, ProviderType
+        parsed_mode = ExecutionMode.from_value(mode)
+
+        if node_id:
+            node = self.get_resource(node_id)
+            node.execution_mode = parsed_mode
+            node.provider_type = ProviderType.GCP if parsed_mode == ExecutionMode.REAL_GCP else ProviderType.SIMULATED
+            return {
+                "scope": "node",
+                "node_id": node_id,
+                "execution_mode": parsed_mode.value,
+                "provider_type": node.provider_type.value,
+            }
+
+        for node in self.resources.values():
+            node.execution_mode = parsed_mode
+            node.provider_type = ProviderType.GCP if parsed_mode == ExecutionMode.REAL_GCP else ProviderType.SIMULATED
+
+        return {
+            "scope": "global",
+            "execution_mode": parsed_mode.value,
+            "nodes_updated": len(self.resources),
+        }
+
+    def get_execution_mode(self, node_id: Optional[str] = None) -> Any:
+        """Get execution mode for a node or global default."""
+        from ..domain.enums import ExecutionMode
+        if node_id and node_id in self.resources:
+            return self.resources[node_id].execution_mode
+        return ExecutionMode.SIMULATED
 
     def add_resource(self, resource: ComputeResource) -> ComputeResource:
         """Register a compute resource in the simulator."""
@@ -100,6 +168,7 @@ class ClusterSimulator:
         if resource_id not in self.resources:
             raise ResourceNotFoundError(f"Resource '{resource_id}' not found.")
         return self.resources[resource_id]
+
 
     # --------------------------------------------------------------------------
     # Job Creation and Submission

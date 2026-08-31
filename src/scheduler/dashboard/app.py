@@ -53,6 +53,24 @@ class JobCompleteTriggerRequest(BaseModel):
     correlation_id: Optional[str] = Field(default=None, description="Optional tracking correlation ID.")
 
 
+class RegisterComputeNodeRequest(BaseModel):
+    node_id: str = Field(..., description="Unique compute node identifier.")
+    gpu_type: Optional[str] = Field(default="CPU_STANDARD", description="GPU or CPU accelerator type.")
+    vram_gb: float = Field(default=0.0, ge=0.0, description="VRAM capacity in GB.")
+    cpu_cores: float = Field(default=4.0, gt=0.0, description="Allocatable CPU cores.")
+    memory_gb: float = Field(default=16.0, gt=0.0, description="Total system memory in GB.")
+    status: str = Field(default="IDLE", description="Node status: IDLE, BUSY, PAUSED, OFFLINE, MAINTENANCE.")
+    provider_type: str = Field(default="SIMULATED", description="Provider backend: SIMULATED or GCP.")
+    execution_mode: Optional[str] = Field(default=None, description="Execution mode: SIMULATED or REAL_GCP.")
+
+
+class ToggleComputeModeRequest(BaseModel):
+    execution_mode: Optional[str] = Field(default=None, description="Execution mode: SIMULATED or REAL_GCP / GCP.")
+    mode: Optional[str] = Field(default=None, description="Alias for execution_mode.")
+    node_id: Optional[str] = Field(default=None, description="Optional target node ID for per-node toggle.")
+
+
+
 # -----------------------------------------------------------------------------
 # Application Factory
 # -----------------------------------------------------------------------------
@@ -108,6 +126,7 @@ def create_dashboard_app(
     # -------------------------------------------------------------------------
 
     @app.get("/api/v1/cluster/state", tags=["Observability"])
+    @app.get("/api/cluster/state", tags=["Observability"])
     def get_cluster_state() -> Dict[str, Any]:
         """Retrieve point-in-time cluster state, node allocations, and utilization percentages."""
         return manager.get_cluster_state()
@@ -121,6 +140,38 @@ def create_dashboard_app(
     def get_telemetry() -> Dict[str, Any]:
         """Retrieve real-time telemetry curves (loss trends, epoch progression, hardware power/temp)."""
         return manager.get_telemetry()
+
+    # -------------------------------------------------------------------------
+    # Dynamic Compute Management Endpoints (Requirement 4)
+    # -------------------------------------------------------------------------
+
+    @app.post("/api/compute/nodes", tags=["Dynamic Compute"])
+    @app.post("/api/v1/compute/nodes", tags=["Dynamic Compute"])
+    def register_compute_node(req: RegisterComputeNodeRequest) -> Dict[str, Any]:
+        """Add and register a new dynamic compute node spec at runtime without hardcoding."""
+        try:
+            return manager.register_compute_node(req.model_dump() if hasattr(req, "model_dump") else req.dict())
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Failed to register compute node: {str(e)}")
+
+    @app.get("/api/compute/nodes", tags=["Dynamic Compute"])
+    @app.get("/api/v1/compute/nodes", tags=["Dynamic Compute"])
+    def list_compute_nodes() -> List[Dict[str, Any]]:
+        """List all registered compute nodes, hardware specifications, and real-time metrics."""
+        return manager.list_compute_nodes()
+
+    @app.put("/api/compute/mode", tags=["Dynamic Compute"])
+    @app.put("/api/v1/compute/mode", tags=["Dynamic Compute"])
+    def toggle_compute_mode(req: ToggleComputeModeRequest) -> Dict[str, Any]:
+        """Toggle execution mode globally or per-node between SIMULATED and REAL_GCP."""
+        target_mode = req.execution_mode or req.mode
+        if not target_mode:
+            raise HTTPException(status_code=400, detail="Missing required 'execution_mode' or 'mode' in request body.")
+        try:
+            return manager.set_execution_mode(mode=target_mode, node_id=req.node_id)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Failed to toggle compute mode: {str(e)}")
+
 
     # -------------------------------------------------------------------------
     # Stream 2: Workload Queue & State Machine

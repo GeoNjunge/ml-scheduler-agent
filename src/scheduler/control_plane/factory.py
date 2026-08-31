@@ -41,6 +41,23 @@ def get_backend(
             **kwargs,
         )
 
+    elif selected_norm in ("registry", "dynamic", "hybrid", "compute_registry"):
+        vm_url = base_url or os.getenv("COMPUTE_ENGINE_VM_URL", "http://127.0.0.1:8080")
+        vm_token = auth_token or os.getenv("COMPUTE_ENGINE_VM_TOKEN")
+        from ..compute_engine.adapters.gcp import GCPComputeAdapter
+        from ..compute_engine.adapters.simulated import SimulatedComputeAdapter
+        from ..compute_engine.registry import ComputeRegistry
+
+        sim_adapter = SimulatedComputeAdapter()
+        gcp_adapter = GCPComputeAdapter(base_url=vm_url, auth_token=vm_token, app=app)
+        return ComputeRegistry(
+            simulated_adapter=sim_adapter,
+            gcp_adapter=gcp_adapter,
+            **kwargs,
+        )
+
     raise ValueError(
-        f"Unknown backend type '{selected}'. Supported backends: 'simulator', 'gcp_vm'."
+        f"Unknown backend type '{selected}'. Supported backends: 'simulator', 'gcp_vm', 'registry'."
     )
+
+
