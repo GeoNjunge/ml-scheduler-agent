@@ -324,6 +324,64 @@ def create_dashboard_app(
             },
         )
 
+    @app.get("/api/v1/telemetry/stream-reasoning", tags=["Live Stream"])
+    @app.get("/api/telemetry/stream-reasoning", tags=["Live Stream"])
+    @app.get("/telemetry/stream-reasoning", tags=["Live Stream"])
+    @app.get("/api/v1/stream/reasoning", tags=["Live Stream"])
+    async def stream_reasoning_events(request: Request) -> StreamingResponse:
+        """Server-Sent Events (SSE) stream delivering real-time agent reasoning steps,
+        fine-grained hardware constraint checks, and negative preemption thought traces.
+        """
+        queue: asyncio.Queue[Dict[str, Any]] = asyncio.Queue()
+
+        def on_reasoning(event_payload: Dict[str, Any]):
+            try:
+                queue.put_nowait(event_payload)
+            except Exception:
+                pass
+
+        manager.subscribe_reasoning(on_reasoning)
+
+        async def reasoning_generator():
+            try:
+                # Send immediate connection ack
+                yield f"event: connected\ndata: {json.dumps({'status': 'ok', 'timestamp': datetime.now(timezone.utc).isoformat()})}\n\n"
+
+                # If there are recent decisions, send the most recent decision as initial thought context
+                recent_decisions = manager.get_decisions(limit=1)
+                if recent_decisions:
+                    yield f"event: decision_snapshot\ndata: {json.dumps(recent_decisions[0])}\n\n"
+
+                while True:
+                    if await request.is_disconnected():
+                        break
+
+                    try:
+                        event_payload = await asyncio.wait_for(queue.get(), timeout=2.0)
+                        ev_type = event_payload.get("event_type", "reasoning")
+                        yield f"event: {ev_type}\ndata: {json.dumps(event_payload)}\n\n"
+                    except asyncio.TimeoutError:
+                        heartbeat = {
+                            "event_type": "heartbeat",
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "status": "active",
+                        }
+                        yield f"event: heartbeat\ndata: {json.dumps(heartbeat)}\n\n"
+            finally:
+                manager.unsubscribe_reasoning(on_reasoning)
+
+        return StreamingResponse(
+            reasoning_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+                "Content-Type": "text/event-stream",
+            },
+        )
+
+
     # -------------------------------------------------------------------------
     # Single-Page Frontend HTML UI & Static File Mounts
     # -------------------------------------------------------------------------

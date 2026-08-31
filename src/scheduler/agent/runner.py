@@ -243,7 +243,36 @@ class AutonomousAgentRunner:
                     logger.debug(f"Could not persist decision record: {e}")
             return record
 
-        # Direct start not possible -> check preemption candidates
+        # Direct start not possible -> evaluate preemption candidates and constraints
+        from ..control_plane.policies import evaluate_negative_preemption_constraints
+        from ..domain.job import Job
+
+        # Retrieve target job object for policy evaluation
+        target_job_obj = None
+        if hasattr(self.scheduler, "cluster_state") and job_id in self.scheduler.cluster_state.jobs:
+            target_job_obj = self.scheduler.cluster_state.jobs[job_id]
+        elif hasattr(self.scheduler.backend, "get_job"):
+            try:
+                target_job_obj = self.scheduler.backend.get_job(job_id)
+            except Exception:
+                pass
+
+        if not target_job_obj:
+            try:
+                target_job_obj = Job.from_dict(highest_priority_job) if hasattr(Job, "from_dict") else Job(**highest_priority_job)
+            except Exception:
+                pass
+
+        constraint_analyses: List[Dict[str, Any]] = []
+        if target_job_obj and hasattr(self.scheduler, "cluster_state"):
+            try:
+                constraint_analyses = evaluate_negative_preemption_constraints(
+                    self.scheduler.cluster_state,
+                    target_job_obj,
+                )
+            except Exception as e:
+                logger.debug(f"Error evaluating negative preemption constraints: {e}")
+
         preemptions = [
             a for a in valid_actions
             if a["action"] == "pause_job" and a.get("target_for_job_id") == job_id
@@ -301,6 +330,7 @@ class AutonomousAgentRunner:
                 ),
                 success=all_ok,
                 actions_taken=actions_taken,
+                hardware_constraint_analysis=constraint_analyses,
                 timestamp=datetime.now(timezone.utc),
             )
             self.decision_history.append(record)
@@ -311,11 +341,17 @@ class AutonomousAgentRunner:
                     logger.debug(f"Could not persist decision record: {e}")
             return record
 
-        # No valid starts or preemptions possible right now
-        reasoning = (
+        # No valid starts or preemptions possible right now -> format negative preemption thoughts
+        reasoning_paragraphs = [
             f"Job '{job_id}' ({job_prio}) is pending, but no compatible idle resources "
             "or safe preemption candidates exist in the cluster."
-        )
+        ]
+        for item in constraint_analyses:
+            if item.get("thought_narrative"):
+                reasoning_paragraphs.append(item["thought_narrative"])
+
+        full_reasoning_summary = "\n\n".join(reasoning_paragraphs)
+
         record = DecisionRecord(
             triggering_event=triggering_event,
             correlation_id=correlation_id,
@@ -325,11 +361,12 @@ class AutonomousAgentRunner:
             affected_resource_id=None,
             affected_job_ids=[job_id] if job_id else [],
             affected_resource_ids=[],
-            reasoning_summary=reasoning,
+            reasoning_summary=full_reasoning_summary,
             expected_outcome="Job remains queued until running workloads complete or resources become available.",
             actual_outcome="No cluster mutation performed.",
             success=True,
             actions_taken=actions_taken,
+            hardware_constraint_analysis=constraint_analyses,
             timestamp=datetime.now(timezone.utc),
         )
         self.decision_history.append(record)
@@ -339,6 +376,7 @@ class AutonomousAgentRunner:
             except Exception as e:
                 logger.debug(f"Could not persist decision record: {e}")
         return record
+
 
     def _run_adk_gemini_cycle(
         self,

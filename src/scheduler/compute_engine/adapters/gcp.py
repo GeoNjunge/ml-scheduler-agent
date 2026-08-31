@@ -42,6 +42,7 @@ class GCPComputeAdapter(BaseComputeAdapter):
         app: Optional[Any] = None,
         project_id: Optional[str] = None,
         zone: Optional[str] = None,
+        firestore_client: Optional[Any] = None,
     ) -> None:
         """Initialize GCPComputeAdapter.
 
@@ -52,12 +53,22 @@ class GCPComputeAdapter(BaseComputeAdapter):
             app: Optional FastAPI/ASGI application for in-process testing.
             project_id: Google Cloud Project ID.
             zone: Google Cloud Zone (e.g., us-central1-a).
+            firestore_client: Optional Firestore client instance for direct state syncing.
         """
         self.base_url = (base_url or os.getenv("COMPUTE_ENGINE_VM_URL") or "http://127.0.0.1:8080").rstrip("/")
         self.auth_token = auth_token or os.getenv("COMPUTE_ENGINE_VM_TOKEN")
         self.timeout = timeout
         self.project_id = project_id or os.getenv("GCP_PROJECT_ID", "ml-scheduler-agent")
         self.zone = zone or os.getenv("GCP_ZONE", "us-central1-a")
+        
+        self.firestore_client = firestore_client
+        if self.firestore_client is None and os.getenv("ENABLE_FIRESTORE_SYNC", "false").lower() in ("true", "1", "yes"):
+            try:
+                from google.cloud import firestore
+                self.firestore_client = firestore.Client(project=self.project_id)
+            except Exception as e:
+                logger.debug(f"Could not auto-initialize Firestore client: {e}")
+                self.firestore_client = None
 
         headers = {"Content-Type": "application/json"}
         if self.auth_token:
@@ -118,6 +129,46 @@ class GCPComputeAdapter(BaseComputeAdapter):
 
         response.raise_for_status()
 
+    def _sync_to_firestore(
+        self,
+        node_id: str,
+        job_id: Optional[str] = None,
+        status: str = "BUSY",
+        job: Optional["Job"] = None,
+    ) -> None:
+        """Sync active node and job state directly to Firestore for live GCE daemons."""
+        if self.firestore_client is None:
+            return
+
+        try:
+            db = self.firestore_client
+            node_ref = db.collection("resources").document(node_id)
+            node_ref.set(
+                {
+                    "id": node_id,
+                    "node_id": node_id,
+                    "active_job_id": job_id,
+                    "current_job_id": job_id,
+                    "status": status,
+                },
+                merge=True,
+            )
+            if job_id:
+                job_payload = {
+                    "id": job_id,
+                    "status": "RUNNING" if status == "BUSY" else status,
+                }
+                if job is not None:
+                    job_payload["name"] = job.name
+                    job_payload["required_ram_gb"] = job.memory_required_gb
+                    job_payload["memory_required_gb"] = job.memory_required_gb
+                    job_payload["cpu_required"] = job.cpu_required
+                    job_payload["gpu_required"] = job.gpu_required
+                db.collection("jobs").document(job_id).set(job_payload, merge=True)
+        except Exception as e:
+            logger.debug(f"Firestore direct sync skipped or failed: {e}")
+
+
     # -------------------------------------------------------------------------
     # BaseComputeAdapter Lifecycle Implementation
     # -------------------------------------------------------------------------
@@ -136,6 +187,8 @@ class GCPComputeAdapter(BaseComputeAdapter):
             gpu_req=job.gpu_required,
         )
 
+        self._sync_to_firestore(node_id=node.id, job_id=job.id, status="BUSY", job=job)
+
         logger.info(f"☁️ [GCPComputeAdapter] Allocated node '{node.id}' on GCP for job '{job.id}'")
 
         return {
@@ -143,6 +196,7 @@ class GCPComputeAdapter(BaseComputeAdapter):
             "job_id": job.id,
             "status": "ALLOCATED",
             "provider_type": ProviderType.GCP.value,
+
             "execution_mode": ExecutionMode.REAL_GCP.value,
             "project_id": self.project_id,
             "zone": self.zone,
@@ -157,6 +211,7 @@ class GCPComputeAdapter(BaseComputeAdapter):
         **kwargs: Any,
     ) -> Dict[str, Any]:
         """Submit and start workload on the live GCP VM daemon."""
+        self._sync_to_firestore(node_id=node_id, job_id=job_id, status="BUSY", job=job)
         payload = {"resource_id": node_id}
         try:
             resp = self.client.post(f"/api/jobs/{job_id}/start", json=payload)
@@ -243,6 +298,8 @@ class GCPComputeAdapter(BaseComputeAdapter):
         if node is not None:
             node.release_job()
 
+        self._sync_to_firestore(node_id=node_id, job_id=None, status="IDLE")
+
         logger.info(f"☁️ [GCPComputeAdapter] Released GCP node '{node_id}' (job: {job_id})")
 
         return {
@@ -260,6 +317,7 @@ class GCPComputeAdapter(BaseComputeAdapter):
         node: Optional["ComputeResource"] = None,
     ) -> Dict[str, Any]:
         """Pause a running workload on GCP VM."""
+        self._sync_to_firestore(node_id=node_id, job_id=None, status="IDLE")
         try:
             resp = self.client.post(f"/api/jobs/{job_id}/pause")
             if resp.status_code == 200:
@@ -284,6 +342,7 @@ class GCPComputeAdapter(BaseComputeAdapter):
             "provider_type": ProviderType.GCP.value,
         }
 
+
     def resume_workload(
         self,
         job_id: str,
@@ -292,6 +351,7 @@ class GCPComputeAdapter(BaseComputeAdapter):
         node: Optional["ComputeResource"] = None,
     ) -> Dict[str, Any]:
         """Resume a paused workload on GCP VM."""
+        self._sync_to_firestore(node_id=node_id, job_id=job_id, status="BUSY", job=job)
         payload = {"resource_id": node_id}
         try:
             resp = self.client.post(f"/api/jobs/{job_id}/resume", json=payload)
@@ -327,6 +387,7 @@ class GCPComputeAdapter(BaseComputeAdapter):
         node: Optional["ComputeResource"] = None,
     ) -> Dict[str, Any]:
         """Cancel an active workload on GCP VM."""
+        self._sync_to_firestore(node_id=node_id, job_id=None, status="IDLE")
         payload = {"reason": reason}
         try:
             resp = self.client.post(f"/api/jobs/{job_id}/cancel", json=payload)
@@ -344,6 +405,7 @@ class GCPComputeAdapter(BaseComputeAdapter):
             logger.warning(f"⚠️ [GCPComputeAdapter] Daemon cancel call failed ({e}), updating local model")
             if node is not None:
                 node.release_job()
+
 
         return {
             "job_id": job_id,

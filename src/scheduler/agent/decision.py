@@ -72,10 +72,15 @@ class DecisionRecord(BaseModel):
         default_factory=list,
         description="List of individual tool actions executed during the reasoning cycle.",
     )
+    hardware_constraint_analysis: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="Detailed evaluations of candidate nodes and explicit hardware constraint violations.",
+    )
     timestamp: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
         description="Timestamp when the decision record was finalized.",
     )
+
 
     @model_validator(mode="before")
     @classmethod

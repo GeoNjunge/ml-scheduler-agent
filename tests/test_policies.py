@@ -269,3 +269,69 @@ def test_preemption_evaluation_and_candidate_discovery(current_time):
     cand_dict = candidates[0].to_dict()
     assert cand_dict["running_job_id"] == "job-sweep-low"
     assert cand_dict["target_job_priority"] == "CRITICAL"
+
+
+def test_evaluate_negative_preemption_constraints():
+    """Verify evaluate_negative_preemption_constraints compiles explicit hardware violations when preemption is rejected."""
+    from scheduler.control_plane.policies import evaluate_negative_preemption_constraints
+
+    t4_node = ComputeResource(
+        id="node-gpu-t4-1",
+        resource_type=ResourceType.GPU_T4_16GB,
+        cpu_capacity=8.0,
+        memory_capacity_gb=32.0,
+        gpu_capacity=1.0,
+        vram_gb=16.0,
+    )
+    t4_node.allocate_job("job-vision-train-002", 4.0, 16.0, 1.0)
+
+    running_job = Job(
+        id="job-vision-train-002",
+        name="vision-train",
+        priority=JobPriority.HIGH,
+        workload_type=WorkloadType.TRAINING,
+        cpu_required=4.0,
+        memory_required_gb=16.0,
+        gpu_required=1.0,
+        allocated_resource_id="node-gpu-t4-1",
+        status=JobStatus.RUNNING,
+    )
+
+    crit_job = Job(
+        id="job-crit-llm",
+        name="urgent-llama3-crit",
+        priority=JobPriority.CRITICAL,
+        workload_type=WorkloadType.FINE_TUNING,
+        cpu_required=16.0,
+        memory_required_gb=64.0,
+        gpu_required=1.0,
+    )
+
+    cluster_state = {
+        "resources": [t4_node.to_dict()],
+        "jobs": [running_job.to_dict(), crit_job.to_dict()],
+    }
+
+    negative_checks = evaluate_negative_preemption_constraints(cluster_state, crit_job)
+    assert len(negative_checks) == 1
+    t4_check = negative_checks[0]
+
+    assert t4_check["node_id"] == "node-gpu-t4-1"
+    assert t4_check["running_job_id"] == "job-vision-train-002"
+    assert t4_check["running_job_priority"] == "HIGH"
+    assert t4_check["target_job_priority"] == "CRITICAL"
+    assert t4_check["priority_allows_preemption"] is True
+    assert len(t4_check["constraint_violations"]) >= 2
+
+    violations_str = " ".join(t4_check["constraint_violations"])
+    assert "VRAM: 0.0 GB available < 80.0 GB required (-80.0 GB deficit)" in violations_str
+    assert "RAM:" in violations_str and "deficit" in violations_str
+    assert "CPU:" in violations_str and "deficit" in violations_str
+    assert "Job 'job-crit-llm' (CRITICAL) cannot be scheduled on 'node-gpu-t4-1':" in t4_check["thought_narrative"]
+    assert "- VRAM: 0.0 GB avail / 16.0 GB total < 80.0 GB req (Deficit: -80.0 GB)" in t4_check["thought_narrative"]
+    assert "Preemption Analysis: Preempting active workloads on 'node-gpu-t4-1' yields 16.0 GB VRAM, which is insufficient for 80.0 GB requirement." in t4_check["thought_narrative"]
+    assert t4_check["deltas"]["vram_deficit_gb"] == 80.0
+    assert t4_check["deltas"]["reclaimable_vram_gb"] == 16.0
+
+
+

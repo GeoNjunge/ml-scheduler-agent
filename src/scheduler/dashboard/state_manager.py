@@ -14,9 +14,11 @@ import uuid
 from ..agent.config import AgentConfig
 from ..agent.decision import DecisionRecord
 from ..agent.runner import AutonomousAgentRunner
+from ..compute_engine.registry import ComputeRegistry
 from ..control_plane.scheduler import DeterministicScheduler
-from ..demo.demo_data import create_demo_cluster
+from ..demo.demo_data import create_demo_cluster, create_demo_compute_registry
 from ..domain.enums import JobPriority, JobStatus, ResourceStatus, ResourceType, WorkloadType
+
 from ..domain.job import Job
 from ..domain.resource import ComputeResource
 from ..events.event_processor import EventProcessor
@@ -96,10 +98,27 @@ class DashboardStateManager:
         self.pubsub: PubSubAdapter = pubsub or LocalInMemoryPubSub()
 
         if scheduler is None:
-            sim = create_demo_cluster()
-            self.scheduler = DeterministicScheduler(backend=sim)
+            backend = create_demo_compute_registry()
+            self.scheduler = DeterministicScheduler(backend=backend)
         else:
             self.scheduler = scheduler
+
+            # If backend is empty (0 nodes), seed standard demo compute nodes and workloads
+            if hasattr(self.scheduler.backend, "list_nodes") and len(self.scheduler.backend.list_nodes()) == 0:
+                demo_reg = create_demo_compute_registry()
+                for node in demo_reg.list_nodes():
+                    self.scheduler.backend.register_node(node)
+                for job in demo_reg.jobs.values():
+                    if hasattr(self.scheduler.backend, "submit_job"):
+                        self.scheduler.backend.submit_job(job)
+            elif hasattr(self.scheduler.backend, "resources") and len(self.scheduler.backend.resources) == 0:
+                demo_sim = create_demo_cluster()
+                for res in demo_sim.resources.values():
+                    self.scheduler.backend.add_resource(res)
+                for job in demo_sim.jobs.values():
+                    self.scheduler.backend.submit_job(job)
+
+
 
         # Initialize workflow engine
         if workflow_service is None:
@@ -136,6 +155,8 @@ class DashboardStateManager:
         # Activity chronicle buffer and listeners
         self._activity_log: List[ActivityItem] = []
         self._listeners: List[Callable[[Dict[str, Any]], None]] = []
+        self._reasoning_listeners: List[Callable[[Dict[str, Any]], None]] = []
+
 
         # Synthetic/real telemetry historical metrics cache (loss curve, epoch, etc.)
         self._telemetry_cache: Dict[str, Dict[str, Any]] = {}
@@ -330,6 +351,39 @@ class DashboardStateManager:
             if callback in self._listeners:
                 self._listeners.remove(callback)
 
+    def subscribe_reasoning(self, callback: Callable[[Dict[str, Any]], None]) -> None:
+        """Register a callback for real-time agent thought & constraint streaming."""
+        with self._lock:
+            if callback not in self._reasoning_listeners:
+                self._reasoning_listeners.append(callback)
+
+    def unsubscribe_reasoning(self, callback: Callable[[Dict[str, Any]], None]) -> None:
+        """Unregister a reasoning stream listener."""
+        with self._lock:
+            if callback in self._reasoning_listeners:
+                self._reasoning_listeners.remove(callback)
+
+    def emit_reasoning_event(
+        self,
+        event_type: str,
+        data: Dict[str, Any],
+        correlation_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Emit a real-time agent reasoning / constraint evaluation event to streaming subscribers."""
+        payload = {
+            "event_type": event_type,
+            "correlation_id": correlation_id or data.get("correlation_id", ""),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "data": data,
+        }
+        with self._lock:
+            for listener in list(self._reasoning_listeners):
+                try:
+                    listener(payload)
+                except Exception as e:
+                    logger.debug(f"Error notifying reasoning listener: {e}")
+        return payload
+
     def get_activity_feed(
         self,
         correlation_id: Optional[str] = None,
@@ -342,6 +396,7 @@ class DashboardStateManager:
                 items = [item for item in items if item.correlation_id == correlation_id]
             # Return most recent first
             return [item.to_dict() for item in reversed(items[-limit:])]
+
 
     # -------------------------------------------------------------------------
     # State Inspection & Serialization
@@ -650,6 +705,24 @@ class DashboardStateManager:
                 status="SUCCESS",
                 details={"job_id": job.id, "priority": "CRITICAL", "deadline_mins": deadline_minutes},
             )
+            self.emit_reasoning_event(
+                event_type="thought_start",
+                data={
+                    "stage": "INGRESS_TRIGGER",
+                    "title": f"Incoming Workload: {job.name} ({job.id})",
+                    "job_id": job.id,
+                    "job_name": job.name,
+                    "priority": job.priority.name,
+                    "requirements": {
+                        "gpu": job.gpu_required,
+                        "vram_gb": 80.0 if ("llm" in job.name.lower() or "crit" in job.name.lower() or job.memory_required_gb >= 64.0) else 16.0,
+                        "cpu": job.cpu_required,
+                        "ram_gb": job.memory_required_gb,
+                    },
+                    "message": "Critical deadline-sensitive workload submitted. Demands immediate scheduling evaluation.",
+                },
+                correlation_id=corr_id,
+            )
 
             # Step 2: Record [AGENT WAKES UP]
             self.record_activity(
@@ -673,6 +746,19 @@ class DashboardStateManager:
                 status="SUCCESS",
                 details={"gpu_util": c_state.overall_gpu_utilization_pct, "running_jobs": [j.id for j in c_state.running_jobs]},
             )
+            self.emit_reasoning_event(
+                event_type="observation",
+                data={
+                    "stage": "CLUSTER_INSPECTION",
+                    "title": "Cluster State & Contention Inspection",
+                    "total_nodes": len(c_state.resources),
+                    "running_jobs": len(c_state.running_jobs),
+                    "gpu_utilization_pct": c_state.overall_gpu_utilization_pct,
+                    "cpu_utilization_pct": c_state.overall_cpu_utilization_pct,
+                    "message": f"Cluster inspection complete: {len(c_state.resources)} nodes, {len(c_state.running_jobs)} active workloads.",
+                },
+                correlation_id=corr_id,
+            )
 
             # Construct and dispatch AsyncEvent to EventProcessor
             async_event = AsyncEvent(
@@ -683,6 +769,28 @@ class DashboardStateManager:
 
             # Process event through autonomous agent runner
             decision = self.event_processor.process_event(async_event)
+
+            # Emit fine-grained candidate evaluations
+            if decision.hardware_constraint_analysis:
+                for candidate in decision.hardware_constraint_analysis:
+                    self.emit_reasoning_event(
+                        event_type="candidate_evaluation",
+                        data=candidate,
+                        correlation_id=corr_id,
+                    )
+
+            # Emit reasoning strategy
+            self.emit_reasoning_event(
+                event_type="reasoning_strategy",
+                data={
+                    "stage": "REASONING_STRATEGY",
+                    "title": f"Agent Strategy: {decision.selected_action}",
+                    "selected_action": decision.selected_action,
+                    "reasoning_summary": decision.reasoning_summary,
+                    "expected_outcome": decision.expected_outcome,
+                },
+                correlation_id=corr_id,
+            )
 
             # Step 4: Record [GEMINI REASONING]
             self.record_activity(
@@ -706,16 +814,31 @@ class DashboardStateManager:
                 details={"actions_taken": decision.actions_taken},
             )
 
+
             # Step 6: Record [ACTION EXECUTED]
+            if decision.selected_action == "wait":
+                action_desc = f"No allocation performed; job '{decision.affected_job_id}' remains queued awaiting compatible capacity or completion."
+            elif decision.selected_action == "preempt_and_schedule":
+                action_desc = f"Preempted workload '{decision.affected_job_ids[0] if decision.affected_job_ids else 'active'}' and allocated '{decision.affected_job_id}' to '{decision.affected_resource_id}'."
+            elif decision.selected_action in ("pause_job", "pause_workload"):
+                action_desc = f"Paused workload '{decision.affected_job_id}' on compute resource '{decision.affected_resource_id}'."
+            elif decision.selected_action in ("cancel_job", "cancel_workload"):
+                action_desc = f"Cancelled workload '{decision.affected_job_id}'."
+            elif decision.affected_resource_id:
+                action_desc = f"Allocated target job '{decision.affected_job_id}' to compute resource '{decision.affected_resource_id}'."
+            else:
+                action_desc = f"Executed action '{decision.selected_action}' for job '{decision.affected_job_id}'."
+
             self.record_activity(
                 stage=ActivityStage.ACTION_EXECUTED,
                 stage_number=6,
                 title=f"Action Executed: {decision.selected_action}",
-                description=f"Allocated target job '{decision.affected_job_id}' to compute resource '{decision.affected_resource_id}'.",
+                description=action_desc,
                 correlation_id=corr_id,
                 status="SUCCESS",
                 details={"job_id": decision.affected_job_id, "resource_id": decision.affected_resource_id},
             )
+
 
             # Step 7: Record [STATE VERIFIED]
             self.record_activity(
@@ -726,6 +849,13 @@ class DashboardStateManager:
                 correlation_id=corr_id,
                 status="SUCCESS",
                 details={"actual_outcome": decision.actual_outcome, "success": decision.success},
+            )
+
+            # Emit final decision
+            self.emit_reasoning_event(
+                event_type="decision_final",
+                data=decision.to_dict(),
+                correlation_id=corr_id,
             )
 
             self._sync_cluster_to_storage()
@@ -776,6 +906,18 @@ class DashboardStateManager:
                 status="WARNING",
                 details={"resource_id": resource_id, "cpu_pct": cpu_spike_pct, "mem_pct": memory_spike_pct},
             )
+            self.emit_reasoning_event(
+                event_type="thought_start",
+                data={
+                    "stage": "RESOURCE_CONTENTION",
+                    "title": f"Resource Contention Spike on {resource_id}",
+                    "resource_id": resource_id,
+                    "cpu_spike_pct": cpu_spike_pct,
+                    "memory_spike_pct": memory_spike_pct,
+                    "message": f"Hardware telemetry threshold exceeded on node '{resource_id}'.",
+                },
+                correlation_id=corr_id,
+            )
 
             async_event = AsyncEvent(
                 event_type=AsyncEventType.RESOURCE_SPIKE,
@@ -784,6 +926,32 @@ class DashboardStateManager:
             )
 
             decision = self.event_processor.process_event(async_event)
+
+            if decision.hardware_constraint_analysis:
+                for candidate in decision.hardware_constraint_analysis:
+                    self.emit_reasoning_event(
+                        event_type="candidate_evaluation",
+                        data=candidate,
+                        correlation_id=corr_id,
+                    )
+
+            self.emit_reasoning_event(
+                event_type="reasoning_strategy",
+                data={
+                    "stage": "REASONING_STRATEGY",
+                    "title": f"Agent Strategy: {decision.selected_action}",
+                    "selected_action": decision.selected_action,
+                    "reasoning_summary": decision.reasoning_summary,
+                    "expected_outcome": decision.expected_outcome,
+                },
+                correlation_id=corr_id,
+            )
+
+            self.emit_reasoning_event(
+                event_type="decision_final",
+                data=decision.to_dict(),
+                correlation_id=corr_id,
+            )
 
             self.record_activity(
                 stage=ActivityStage.STATE_VERIFIED,
@@ -809,50 +977,93 @@ class DashboardStateManager:
         failure_reason: str = "CUDA Out of Memory in forward pass (OOM)",
         correlation_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Trigger interactive scenario: Simulate workload failure and autonomous recovery."""
+        """Trigger interactive scenario: Simulate workload crash and automated remediation."""
         with self._lock:
             corr_id = correlation_id or f"corr-fail-{uuid.uuid4().hex[:8]}"
             state = self.scheduler.inspect_cluster()
 
-            target_job_id = job_id
-            if not target_job_id:
-                # Find a running job to fail
+            target_job = None
+            if job_id and job_id in state.jobs:
+                target_job = state.jobs[job_id]
+            else:
                 running = state.running_jobs
                 if running:
-                    target_job_id = running[0].id
-                else:
-                    target_job_id = list(state.jobs.keys())[0] if state.jobs else "job-vision-train-002"
+                    target_job = running[0]
 
-            # Fail job on backend
-            try:
-                self.scheduler.backend.fail_job(target_job_id, failure_reason=failure_reason)
-            except Exception as e:
-                logger.warning(f"Backend fail_job notice: {e}")
+            if not target_job:
+                return {"success": False, "error": "No active jobs to simulate failure upon."}
 
-            # Record event ingress
+            target_job.status = JobStatus.FAILED
+            target_job.failure_reason = failure_reason
+            target_res_id = target_job.allocated_resource_id
+            if target_res_id and target_res_id in state.resources:
+                res = state.resources[target_res_id]
+                res.release_job()
+                self.storage_repo.resources.save_resource(res)
+
+            target_job.allocated_resource_id = None
+            self.storage_repo.jobs.save_job(target_job)
+
             self.record_activity(
                 stage=ActivityStage.EVENT_RECEIVED,
                 stage_number=1,
                 title="Pub/Sub Ingress: JOB_FAILED",
-                description=f"Workload '{target_job_id}' encountered unexpected worker crash: {failure_reason}.",
+                description=f"Workload '{target_job.id}' crashed. Reason: '{failure_reason}'. Node '{target_res_id or 'N/A'}' freed.",
                 correlation_id=corr_id,
                 status="FAILED",
-                details={"job_id": target_job_id, "failure_reason": failure_reason},
+                details={"job_id": target_job.id, "failure_reason": failure_reason},
+            )
+            self.emit_reasoning_event(
+                event_type="thought_start",
+                data={
+                    "stage": "FAILURE_RECOVERY",
+                    "title": f"Job Failure: {target_job.id}",
+                    "job_id": target_job.id,
+                    "failure_reason": failure_reason,
+                    "message": f"Workload '{target_job.id}' failed. Activating remediation cycle.",
+                },
+                correlation_id=corr_id,
             )
 
             async_event = AsyncEvent(
                 event_type=AsyncEventType.JOB_FAILED,
                 correlation_id=corr_id,
-                payload={"job_id": target_job_id, "failure_reason": failure_reason},
+                payload={"job_id": target_job.id, "failure_reason": failure_reason},
             )
 
             decision = self.event_processor.process_event(async_event)
 
+            if decision.hardware_constraint_analysis:
+                for candidate in decision.hardware_constraint_analysis:
+                    self.emit_reasoning_event(
+                        event_type="candidate_evaluation",
+                        data=candidate,
+                        correlation_id=corr_id,
+                    )
+
+            self.emit_reasoning_event(
+                event_type="reasoning_strategy",
+                data={
+                    "stage": "REASONING_STRATEGY",
+                    "title": f"Agent Strategy: {decision.selected_action}",
+                    "selected_action": decision.selected_action,
+                    "reasoning_summary": decision.reasoning_summary,
+                    "expected_outcome": decision.expected_outcome,
+                },
+                correlation_id=corr_id,
+            )
+
+            self.emit_reasoning_event(
+                event_type="decision_final",
+                data=decision.to_dict(),
+                correlation_id=corr_id,
+            )
+
             self.record_activity(
                 stage=ActivityStage.STATE_VERIFIED,
                 stage_number=7,
-                title="Failure Recovery Completed",
-                description=f"Autonomous failure mitigation completed. Result: {decision.actual_outcome}",
+                title="Remediation Verified",
+                description=f"Crash recovery complete. {decision.actual_outcome}",
                 correlation_id=corr_id,
                 status="SUCCESS",
                 details={"actual_outcome": decision.actual_outcome},
@@ -861,7 +1072,7 @@ class DashboardStateManager:
             self._sync_cluster_to_storage()
             return {
                 "success": decision.success,
-                "job_id": target_job_id,
+                "job_id": target_job.id,
                 "correlation_id": corr_id,
                 "decision": decision.to_dict(),
             }
@@ -873,9 +1084,19 @@ class DashboardStateManager:
         """
         with self._lock:
             self._active_resource_spikes.clear()
-            sim = create_demo_cluster()
-            self.scheduler = DeterministicScheduler(backend=sim)
+            if isinstance(self.scheduler.backend, ComputeRegistry):
+                old_backend = self.scheduler.backend
+                new_backend = create_demo_compute_registry()
+                new_backend.simulated_adapter = old_backend.simulated_adapter
+                new_backend.gcp_adapter = old_backend.gcp_adapter
+                new_backend.global_execution_mode = old_backend.global_execution_mode
+                self.scheduler = DeterministicScheduler(backend=new_backend)
+            else:
+                sim = create_demo_cluster()
+                self.scheduler = DeterministicScheduler(backend=sim)
             self.storage_repo = InMemoryStorageRepository()
+
+
 
             wf_runner = LocalWorkflowRunner(
                 scheduler=self.scheduler,
@@ -918,6 +1139,23 @@ class DashboardStateManager:
                     "event_type": "JOB_SUBMITTED",
                 },
             )
+            self.emit_reasoning_event(
+                event_type="thought_start",
+                data={
+                    "stage": "INGRESS_TRIGGER",
+                    "title": f"Incoming Workload: {target_job_id}",
+                    "job_id": target_job_id,
+                    "priority": "CRITICAL",
+                    "requirements": {
+                        "gpu": 1.0,
+                        "vram_gb": 80.0,
+                        "cpu": 8.0,
+                        "ram_gb": 64.0,
+                    },
+                    "message": "Critical LLM fine-tuning workload ingested. Evaluating candidate nodes for preemption or allocation.",
+                },
+                correlation_id=corr_id,
+            )
 
             # Stage 2: Record [AGENT_WAKEUP]
             self.record_activity(
@@ -941,6 +1179,19 @@ class DashboardStateManager:
                 status="SUCCESS",
                 details={"gpu_util": c_state.overall_gpu_utilization_pct, "running_jobs": [j.id for j in c_state.running_jobs]},
             )
+            self.emit_reasoning_event(
+                event_type="observation",
+                data={
+                    "stage": "CLUSTER_INSPECTION",
+                    "title": "Cluster State Inspection",
+                    "total_nodes": len(c_state.resources),
+                    "running_jobs": len(c_state.running_jobs),
+                    "gpu_utilization_pct": c_state.overall_gpu_utilization_pct,
+                    "cpu_utilization_pct": c_state.overall_cpu_utilization_pct,
+                    "message": f"Cluster inspection complete: {len(c_state.resources)} compute nodes inspected.",
+                },
+                correlation_id=corr_id,
+            )
 
             # Construct and dispatch AsyncEvent to EventProcessor
             async_event = AsyncEvent(
@@ -955,6 +1206,28 @@ class DashboardStateManager:
 
             # Process event through autonomous agent runner
             decision = self.event_processor.process_event(async_event)
+
+            # Emit fine-grained candidate evaluations
+            if decision.hardware_constraint_analysis:
+                for candidate in decision.hardware_constraint_analysis:
+                    self.emit_reasoning_event(
+                        event_type="candidate_evaluation",
+                        data=candidate,
+                        correlation_id=corr_id,
+                    )
+
+            # Emit reasoning strategy
+            self.emit_reasoning_event(
+                event_type="reasoning_strategy",
+                data={
+                    "stage": "REASONING_STRATEGY",
+                    "title": f"Agent Strategy: {decision.selected_action}",
+                    "selected_action": decision.selected_action,
+                    "reasoning_summary": decision.reasoning_summary,
+                    "expected_outcome": decision.expected_outcome,
+                },
+                correlation_id=corr_id,
+            )
 
             # Stage 4: Record [GEMINI_REASONING]
             self.record_activity(
@@ -979,15 +1252,29 @@ class DashboardStateManager:
             )
 
             # Stage 6: Record [ACTION_EXECUTED]
+            if decision.selected_action == "wait":
+                action_desc = f"No allocation performed; job '{decision.affected_job_id}' remains queued awaiting compatible capacity or completion."
+            elif decision.selected_action == "preempt_and_schedule":
+                action_desc = f"Preempted workload '{decision.affected_job_ids[0] if decision.affected_job_ids else 'active'}' and allocated '{decision.affected_job_id}' to '{decision.affected_resource_id}'."
+            elif decision.selected_action in ("pause_job", "pause_workload"):
+                action_desc = f"Paused workload '{decision.affected_job_id}' on compute resource '{decision.affected_resource_id}'."
+            elif decision.selected_action in ("cancel_job", "cancel_workload"):
+                action_desc = f"Cancelled workload '{decision.affected_job_id}'."
+            elif decision.affected_resource_id:
+                action_desc = f"Allocated target job '{decision.affected_job_id}' to compute resource '{decision.affected_resource_id}'."
+            else:
+                action_desc = f"Executed action '{decision.selected_action}' for job '{decision.affected_job_id}'."
+
             self.record_activity(
                 stage=ActivityStage.ACTION_EXECUTED,
                 stage_number=6,
                 title=f"Action Executed: {decision.selected_action}",
-                description=f"Allocated target job '{decision.affected_job_id}' to compute resource '{decision.affected_resource_id}'.",
+                description=action_desc,
                 correlation_id=corr_id,
                 status="SUCCESS",
                 details={"job_id": decision.affected_job_id, "resource_id": decision.affected_resource_id},
             )
+
 
             # Stage 7: Record [STATE_VERIFIED]
             self.record_activity(
@@ -998,6 +1285,12 @@ class DashboardStateManager:
                 correlation_id=corr_id,
                 status="SUCCESS",
                 details={"actual_outcome": decision.actual_outcome, "success": decision.success},
+            )
+
+            self.emit_reasoning_event(
+                event_type="decision_final",
+                data=decision.to_dict(),
+                correlation_id=corr_id,
             )
 
             self._sync_cluster_to_storage()

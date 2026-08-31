@@ -39,14 +39,14 @@ def main() -> None:
     )
     parser.add_argument(
         "--backend",
-        default=os.getenv("WORKLOAD_BACKEND", "gcp_vm"),
-        choices=["simulator", "gcp_vm"],
-        help="Workload backend target to inspect and control (default: simulator)",
+        default=os.getenv("WORKLOAD_BACKEND", "registry"),
+        choices=["simulator", "gcp_vm", "registry"],
+        help="Workload backend target to inspect and control (default: registry)",
     )
     parser.add_argument(
         "--vm-url",
         default=os.getenv("GCP_VM_BASE_URL", "http://127.0.0.1:8080"),
-        help="Base URL for Compute Engine VM daemon if backend=gcp_vm",
+        help="Base URL for Compute Engine VM daemon if backend=gcp_vm or registry",
     )
 
     args = parser.parse_args()
@@ -54,8 +54,12 @@ def main() -> None:
     logger.info(f"🚀 Initializing Observability Dashboard with backend={args.backend}...")
     if args.backend == "gcp_vm":
         backend = get_backend("gcp_vm", base_url=args.vm_url)
+    elif args.backend == "registry":
+        backend = get_backend("registry", gcp_base_url=args.vm_url, seed_demo=True)
     else:
-        backend = get_backend("simulator")
+        backend = get_backend("simulator", seed_demo=True)
+
+
 
     scheduler = DeterministicScheduler(backend=backend)
     manager = DashboardStateManager(scheduler=scheduler)

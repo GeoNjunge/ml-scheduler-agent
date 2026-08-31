@@ -361,8 +361,78 @@ def test_sse_stream_route_aliases(dashboard_manager):
     app = create_dashboard_app(state_manager=dashboard_manager)
     registered_paths = [route.path for route in app.routes]
 
-    for alias in ["/api/v1/stream/events", "/api/v1/events/stream", "/events/stream", "/api/reset", "/api/v1/reset"]:
+    for alias in [
+        "/api/v1/stream/events",
+        "/api/v1/events/stream",
+        "/events/stream",
+        "/api/reset",
+        "/api/v1/reset",
+        "/api/v1/telemetry/stream-reasoning",
+        "/api/telemetry/stream-reasoning",
+        "/telemetry/stream-reasoning",
+        "/api/v1/stream/reasoning",
+    ]:
         assert alias in registered_paths
+
+
+def test_reasoning_stream_subscription_and_emission(dashboard_manager):
+    """Verify reasoning event listeners receive fine-grained candidate evaluations and decision events."""
+    received = []
+
+    def on_event(payload):
+        received.append(payload)
+
+    dashboard_manager.subscribe_reasoning(on_event)
+    dashboard_manager.emit_reasoning_event(
+        "candidate_evaluation",
+        {
+            "node_id": "node-gpu-t4-1",
+            "node_type": "GPU_T4_16GB",
+            "constraint_violations": ["VRAM: 0.0 GB available < 80.0 GB required (-80.0 GB deficit)"],
+            "thought_narrative": "Rejected candidate: Node 16GB VRAM insufficient for 80GB workload.",
+        },
+        correlation_id="corr-test-123",
+    )
+
+    assert len(received) == 1
+    assert received[0]["event_type"] == "candidate_evaluation"
+    assert received[0]["correlation_id"] == "corr-test-123"
+    assert received[0]["data"]["node_id"] == "node-gpu-t4-1"
+    assert "VRAM: 0.0 GB available < 80.0 GB required (-80.0 GB deficit)" in received[0]["data"]["constraint_violations"]
+
+
+    dashboard_manager.unsubscribe_reasoning(on_event)
+    dashboard_manager.emit_reasoning_event("observation", {"msg": "Cluster state changed"})
+    assert len(received) == 1  # No new events received after unsubscribing
+
+
+
+def test_critical_job_submission_emits_reasoning_and_negative_constraints(dashboard_client):
+    """Verify submitting a critical job evaluates preemption and records hardware_constraint_analysis."""
+    # Reset cluster to deterministic baseline
+    reset_resp = dashboard_client.post("/api/reset")
+    assert reset_resp.status_code == 200
+
+    # Submit critical job
+    crit_resp = dashboard_client.post(
+        "/api/v1/scenarios/trigger_critical_job",
+        json={"name": "urgent-llama3-finetune", "deadline_minutes": 30.0, "gpu_required": 1.0},
+    )
+    assert crit_resp.status_code == 200
+    res_data = crit_resp.json()
+    assert "correlation_id" in res_data
+    assert "decision" in res_data
+    assert res_data["decision"]["selected_action"] in ["preempt", "wait", "allocate"]
+
+    # Retrieve decision records
+    dec_resp = dashboard_client.get(f"/api/v1/decisions?correlation_id={res_data['correlation_id']}")
+    assert dec_resp.status_code == 200
+    decisions = dec_resp.json()
+    assert len(decisions) >= 1
+
+    latest_dec = decisions[0]
+    assert "hardware_constraint_analysis" in latest_dec
+    assert isinstance(latest_dec["hardware_constraint_analysis"], list)
 
 
 def test_dashboard_ui_fallback_when_file_missing(monkeypatch, dashboard_manager):
@@ -384,5 +454,6 @@ def test_dashboard_ui_fallback_when_file_missing(monkeypatch, dashboard_manager)
     assert response.status_code == 200
     assert "Autonomous ML Scheduler Dashboard" in response.text
     assert "UI loading..." in response.text
+
 
 

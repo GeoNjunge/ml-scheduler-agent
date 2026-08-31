@@ -3,7 +3,8 @@
 from datetime import datetime, timedelta, timezone
 from typing import Tuple
 
-from ..domain.enums import JobPriority, JobStatus, ResourceType, WorkloadType
+from ..domain.enums import ExecutionMode, JobPriority, JobStatus, ProviderType, ResourceType, WorkloadType
+
 from ..domain.job import Job
 from ..domain.resource import ComputeResource
 from ..simulator.simulator import ClusterSimulator
@@ -125,9 +126,9 @@ def create_demo_compute_registry(start_time: datetime | None = None) -> "Compute
         if start_time is not None
         else datetime(2026, 8, 26, 9, 0, 0, tzinfo=timezone.utc)
     )
-    registry = ComputeRegistry(start_time=initial_time)
+    registry = ComputeRegistry(start_time=initial_time, global_execution_mode=ExecutionMode.REAL_GCP)
 
-    # Register dynamic compute nodes
+    # Register dynamic GCP compute nodes
     registry.register_node(
         ComputeNodeSpec(
             node_id="node-gpu-a100-1",
@@ -135,7 +136,8 @@ def create_demo_compute_registry(start_time: datetime | None = None) -> "Compute
             vram_gb=80.0,
             cpu_cores=16.0,
             memory_gb=128.0,
-            provider_type="SIMULATED",
+            provider_type="GCP",
+            execution_mode="REAL_GCP",
         )
     )
     registry.register_node(
@@ -145,7 +147,8 @@ def create_demo_compute_registry(start_time: datetime | None = None) -> "Compute
             vram_gb=16.0,
             cpu_cores=8.0,
             memory_gb=32.0,
-            provider_type="SIMULATED",
+            provider_type="GCP",
+            execution_mode="REAL_GCP",
         )
     )
     registry.register_node(
@@ -155,9 +158,11 @@ def create_demo_compute_registry(start_time: datetime | None = None) -> "Compute
             vram_gb=0.0,
             cpu_cores=32.0,
             memory_gb=256.0,
-            provider_type="SIMULATED",
+            provider_type="GCP",
+            execution_mode="REAL_GCP",
         )
     )
+
 
     # Register workloads
     low_priority_job = registry.create_job(

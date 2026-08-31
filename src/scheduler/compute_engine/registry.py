@@ -60,12 +60,12 @@ class ComputeNodeSpec(BaseModel):
         description="Node status: IDLE, BUSY, PAUSED, OFFLINE, MAINTENANCE, SPIKED.",
     )
     provider_type: str = Field(
-        default="SIMULATED",
-        description="Provider type: SIMULATED or GCP.",
+        default="GCP",
+        description="Provider type: GCP or SIMULATED.",
     )
     execution_mode: Optional[str] = Field(
         default=None,
-        description="Optional execution mode override (SIMULATED or REAL_GCP). Defaults to global mode.",
+        description="Optional execution mode override (REAL_GCP or SIMULATED). Defaults to global mode.",
     )
 
     def to_compute_resource(self) -> ComputeResource:
@@ -94,23 +94,26 @@ class ComputeNodeSpec(BaseModel):
         )
 
 
+
 class ComputeRegistry:
     """Dynamic compute registry service storing nodes and routing workload execution."""
 
     def __init__(
         self,
-        global_execution_mode: Union[ExecutionMode, str] = ExecutionMode.SIMULATED,
+        global_execution_mode: Union[ExecutionMode, str] = ExecutionMode.REAL_GCP,
         simulated_adapter: Optional[SimulatedComputeAdapter] = None,
         gcp_adapter: Optional[GCPComputeAdapter] = None,
         start_time: Optional[datetime] = None,
+        **kwargs: Any,
     ) -> None:
         """Initialize ComputeRegistry.
 
         Args:
-            global_execution_mode: Default cluster-wide execution mode (SIMULATED or REAL_GCP).
+            global_execution_mode: Default cluster-wide execution mode (REAL_GCP or SIMULATED).
             simulated_adapter: Custom or default SimulatedComputeAdapter.
             gcp_adapter: Custom or default GCPComputeAdapter.
             start_time: Starting point-in-time for the cluster clock.
+            **kwargs: Extra arguments for backend extensibility.
         """
         self.global_execution_mode: ExecutionMode = (
             ExecutionMode.from_value(global_execution_mode)
@@ -119,6 +122,8 @@ class ComputeRegistry:
         )
         self.simulated_adapter: BaseComputeAdapter = simulated_adapter or SimulatedComputeAdapter()
         self.gcp_adapter: BaseComputeAdapter = gcp_adapter or GCPComputeAdapter()
+
+
 
         self._nodes: Dict[str, ComputeResource] = {}
         self._jobs: Dict[str, Job] = {}
@@ -232,8 +237,13 @@ class ComputeRegistry:
             raise ValidationError(f"Unsupported node specification type: {type(node_or_spec)}")
 
         # Inherit global execution mode if not specified
-        if not resource.execution_mode:
+        if isinstance(node_or_spec, ComputeNodeSpec) and node_or_spec.execution_mode is None:
             resource.execution_mode = self.global_execution_mode
+        elif isinstance(node_or_spec, dict) and "execution_mode" not in node_or_spec:
+            resource.execution_mode = self.global_execution_mode
+        elif not getattr(resource, "execution_mode", None):
+            resource.execution_mode = self.global_execution_mode
+
 
         self._nodes[resource.id] = resource
         logger.info(

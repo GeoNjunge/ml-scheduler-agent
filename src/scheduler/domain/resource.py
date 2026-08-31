@@ -29,10 +29,11 @@ class ComputeResource:
     allocated_gpu: float = 0.0
 
     # Dynamic Compute Management fields
-    provider_type: ProviderType = ProviderType.SIMULATED
-    execution_mode: ExecutionMode = ExecutionMode.SIMULATED
+    provider_type: ProviderType = ProviderType.GCP
+    execution_mode: ExecutionMode = ExecutionMode.REAL_GCP
     vram_gb: float = 0.0
     cpu_cores: float = 0.0
+
 
     def __post_init__(self) -> None:
         """Validate and normalize fields."""
@@ -67,10 +68,15 @@ class ComputeResource:
             self.cpu_cores = float(self.cpu_cores)
 
         if self.vram_gb <= 0.0 and self.gpu_capacity > 0:
-            # Default vram_gb derived from GPU type / memory if not explicitly provided
-            self.vram_gb = self.memory_capacity_gb
+            if self.resource_type == ResourceType.GPU_A100_80GB:
+                self.vram_gb = 80.0
+            elif self.resource_type == ResourceType.GPU_T4_16GB:
+                self.vram_gb = 16.0
+            else:
+                self.vram_gb = self.memory_capacity_gb
         else:
             self.vram_gb = float(self.vram_gb)
+
 
 
         if self.cpu_capacity <= 0:
