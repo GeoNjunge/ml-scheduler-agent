@@ -6,6 +6,9 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STARTUP_SCRIPT="${SCRIPT_DIR}/gce_daemon_startup.sh"
+
 PROJECT_ID="${GCP_PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || echo "")}"
 ZONE="${GCP_ZONE:-us-central1-a}"
 SA_NAME="ml-scheduler-sa"
@@ -53,66 +56,8 @@ for NODE in "${NODES[@]}"; do
       --machine-type="e2-standard-2" \
       --service-account="${SA_EMAIL}" \
       --scopes=cloud-platform \
-      --metadata=NODE_ID="${NODE}",startup-script='#!/bin/bash
-        apt-get update && apt-get install -y python3-pip python3-psutil
-        pip3 install google-cloud-firestore psutil
-        cat << "EOF" > /opt/daemon.py
-import os, time, signal, multiprocessing, psutil
-from google.cloud import firestore
-
-db = firestore.Client()
-NODE_ID = os.popen("curl -s http://metadata.google.internal/computeMetadata/v1/instance/attributes/NODE_ID -H \"Metadata-Flavor: Google\"").read().strip()
-active_workers = {}
-
-def consume_resources(ram_gb, cpu_cores, duration_sec):
-    chunk = bytearray(int(ram_gb * 1024 * 1024 * 1024))
-    end = time.time() + duration_sec
-    while time.time() < end:
-        _ = [i**2 for i in range(5000)]
-
-def listen_and_heartbeat():
-    while True:
-        mem = psutil.virtual_memory()
-        cpu_pct = psutil.cpu_percent(interval=1)
-        
-        # 1. Update live system metrics to Firestore
-        db.collection("resources").document(NODE_ID).set({
-            "node_id": NODE_ID,
-            "allocated_cpu": round((cpu_pct / 100.0) * psutil.cpu_count(), 1),
-            "cpu_util_pct": cpu_pct,
-            "vram_allocated_gb": round(mem.used / (1024**3), 1),
-            "vram_capacity_gb": 80 if "a100" in NODE_ID else (16 if "t4" in NODE_ID else 256),
-            "ram_used_gb": round(mem.used / (1024**3), 1),
-            "ram_capacity_gb": round(mem.total / (1024**3), 1),
-            "status": "SPIKE" if cpu_pct > 90.0 else "BUSY" if mem.percent > 40 else "IDLE",
-            "last_heartbeat": firestore.SERVER_TIMESTAMP
-        }, merge=True)
-        
-        # 2. Check for assigned jobs or termination signals
-        node_doc = db.collection("resources").document(NODE_ID).get().to_dict() or {}
-        active_job_id = node_doc.get("active_job_id")
-        
-        if active_job_id and active_job_id not in active_workers:
-            job_doc = db.collection("jobs").document(active_job_id).get().to_dict() or {}
-            ram_req = job_doc.get("required_ram_gb", 1.5)
-            p = multiprocessing.Process(target=consume_resources, args=(ram_req, 2, 3600))
-            p.start()
-            active_workers[active_job_id] = p
-            
-        # 3. Handle Preemption/Kill signals
-        for job_id, proc in list(active_workers.items()):
-            if job_id != active_job_id:
-                proc.terminate()
-                proc.join()
-                del active_workers[job_id]
-
-        time.sleep(2)
-
-if __name__ == "__main__":
-    listen_and_heartbeat()
-EOF
-        python3 /opt/daemon.py > /var/log/daemon.log 2>&1 &
-      '
+      --metadata="NODE_ID=${NODE}" \
+      --metadata-from-file="startup-script=${STARTUP_SCRIPT}"
 done
 
 echo "==============================================================================="

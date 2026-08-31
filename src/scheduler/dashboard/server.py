@@ -39,7 +39,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--backend",
-        default=os.getenv("WORKLOAD_BACKEND", "simulator"),
+        default=os.getenv("WORKLOAD_BACKEND", "gcp_vm"),
         choices=["simulator", "gcp_vm"],
         help="Workload backend target to inspect and control (default: simulator)",
     )
