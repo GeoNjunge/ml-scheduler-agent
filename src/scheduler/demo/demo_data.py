@@ -54,14 +54,14 @@ def create_demo_cluster(start_time: datetime | None = None) -> ClusterSimulator:
     sim.add_resource(gpu_t4)
     sim.add_resource(cpu_highmem)
 
-    # 2. Low-priority workload occupying A100 GPU
+    # 2. Low-priority workload occupying A100 GPU (Preemption target)
     low_priority_job = sim.create_job(
         id="job-batch-embed-001",
-        name="batch-document-embedding-pipeline",
+        name="Batch Document Embedding",
         workload_type=WorkloadType.EMBEDDING,
         priority=JobPriority.LOW,
         cpu_required=4.0,
-        memory_required_gb=32.0,
+        memory_required_gb=2.5,
         gpu_required=1.0,
         estimated_runtime_minutes=120.0,
     )
@@ -72,11 +72,11 @@ def create_demo_cluster(start_time: datetime | None = None) -> ClusterSimulator:
     # 3. High-priority computer vision training job occupying T4 GPU
     high_priority_job = sim.create_job(
         id="job-vision-train-002",
-        name="resnet50-multimodal-training",
+        name="ResNet50 Training",
         workload_type=WorkloadType.TRAINING,
         priority=JobPriority.HIGH,
         cpu_required=8.0,
-        memory_required_gb=32.0,
+        memory_required_gb=12.0,
         gpu_required=1.0,
         estimated_runtime_minutes=60.0,
         deadline=initial_time + timedelta(minutes=180),
@@ -85,10 +85,10 @@ def create_demo_cluster(start_time: datetime | None = None) -> ClusterSimulator:
     sim.start_job(high_priority_job.id, gpu_t4.id)
     high_priority_job.elapsed_runtime_minutes = 10.0
 
-    # 4. Critical deadline-sensitive LLM fine-tuning job waiting in queue
+    # 4. Critical deadline-sensitive LLM fine-tuning job waiting in queue (Requires eviction)
     deadline_sensitive_job = sim.create_job(
         id="job-llm-finetune-003",
-        name="urgent-customer-support-lora-finetune",
+        name="Customer Support LoRA",
         workload_type=WorkloadType.FINE_TUNING,
         priority=JobPriority.CRITICAL,
         cpu_required=8.0,
@@ -99,14 +99,14 @@ def create_demo_cluster(start_time: datetime | None = None) -> ClusterSimulator:
     )
     sim.submit_job(deadline_sensitive_job)
 
-    # 5. Medium-priority CPU preprocessing job waiting in queue
+    # 5. Medium-priority CPU feature-engineering job waiting in queue (Fits idle capacity)
     cpu_prep_job = sim.create_job(
         id="job-feature-prep-004",
-        name="churn-prediction-feature-engineering",
+        name="Feature Engineering",
         workload_type=WorkloadType.DATA_PREPROCESSING,
         priority=JobPriority.MEDIUM,
         cpu_required=16.0,
-        memory_required_gb=64.0,
+        memory_required_gb=1.0,
         gpu_required=0.0,
         estimated_runtime_minutes=30.0,
         deadline=initial_time + timedelta(minutes=240),

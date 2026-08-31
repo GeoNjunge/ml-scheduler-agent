@@ -129,6 +129,20 @@ class Job:
         """Alias for workload_type string for Firestore schema compatibility."""
         return self.workload_type.value if hasattr(self.workload_type, "value") else str(self.workload_type)
 
+    @property
+    def task_type(self) -> str:
+        """Alias for workload_type string for GCE telemetry daemon and UI compatibility."""
+        return self.workload_type.value if hasattr(self.workload_type, "value") else str(self.workload_type)
+
+    @property
+    def required_ram_gb(self) -> float:
+        """Alias for memory_required_gb for GCE telemetry daemon and Firestore schema compatibility."""
+        return self.memory_required_gb
+
+    @required_ram_gb.setter
+    def required_ram_gb(self, val: float) -> None:
+        self.memory_required_gb = float(val)
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert job to serialized dictionary with SSOT field aliases."""
         w_type_val = self.workload_type.value if hasattr(self.workload_type, "value") else str(self.workload_type)
@@ -138,14 +152,18 @@ class Job:
 
         return {
             "id": self.id,
+            "job_id": self.id,
             "name": self.name,
+            "task_name": self.name,
             "workload_type": w_type_val,
             "required_resource_type": w_type_val,
+            "task_type": w_type_val,
             "status": status_val,
             "priority": prio_name,
             "priority_value": prio_val,
             "cpu_required": self.cpu_required,
             "memory_required_gb": self.memory_required_gb,
+            "required_ram_gb": self.memory_required_gb,
             "gpu_required": self.gpu_required,
             "estimated_runtime_minutes": self.estimated_runtime_minutes,
             "elapsed_runtime_minutes": self.elapsed_runtime_minutes,
@@ -176,9 +194,18 @@ class Job:
         if data.get("completed_at"):
             completed_at = data["completed_at"] if isinstance(data["completed_at"], datetime) else datetime.fromisoformat(data["completed_at"])
 
-        w_type = data.get("workload_type") or data.get("required_resource_type") or WorkloadType.TRAINING
+        w_type = data.get("workload_type") or data.get("required_resource_type") or data.get("task_type") or WorkloadType.TRAINING
         allocated_res = data.get("allocated_resource_id") if data.get("allocated_resource_id") is not None else data.get("assigned_node")
         prio_val = data.get("priority", "MEDIUM")
+
+        mem_req = (
+            data.get("memory_required_gb")
+            if data.get("memory_required_gb") is not None
+            else data.get("required_ram_gb", 4.0)
+        )
+
+        job_id = str(data.get("id") or data.get("job_id"))
+        job_name = str(data.get("name") or data.get("task_name") or job_id)
 
         est_runtime = float(data.get("estimated_runtime_minutes", 60.0))
         elapsed_runtime = float(data.get("elapsed_runtime_minutes", 0.0))
@@ -187,13 +214,13 @@ class Job:
             elapsed_runtime = (pct / 100.0) * est_runtime
 
         return cls(
-            id=str(data["id"]),
-            name=str(data["name"]),
+            id=job_id,
+            name=job_name,
             workload_type=WorkloadType.from_value(w_type),
             status=JobStatus(data.get("status", "PENDING")),
             priority=JobPriority.from_value(prio_val),
             cpu_required=float(data.get("cpu_required", 1.0)),
-            memory_required_gb=float(data.get("memory_required_gb", 4.0)),
+            memory_required_gb=float(mem_req),
             gpu_required=float(data.get("gpu_required", 0.0)),
             estimated_runtime_minutes=est_runtime,
             deadline=deadline,
