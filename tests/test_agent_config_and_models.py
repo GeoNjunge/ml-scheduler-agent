@@ -12,11 +12,17 @@ def test_agent_config_defaults_and_env():
     # Test default mock mode when no API key is present
     old_gemini_key = os.environ.get("GEMINI_API_KEY")
     old_google_key = os.environ.get("GOOGLE_API_KEY")
+    old_mock_agent = os.environ.get("SCHEDULER_USE_MOCK_AGENT")
+    old_backend = os.environ.get("WORKLOAD_BACKEND")
     try:
         if "GEMINI_API_KEY" in os.environ:
             del os.environ["GEMINI_API_KEY"]
         if "GOOGLE_API_KEY" in os.environ:
             del os.environ["GOOGLE_API_KEY"]
+        if "SCHEDULER_USE_MOCK_AGENT" in os.environ:
+            del os.environ["SCHEDULER_USE_MOCK_AGENT"]
+        if "WORKLOAD_BACKEND" in os.environ:
+            del os.environ["WORKLOAD_BACKEND"]
 
         cfg = AgentConfig.from_env()
         assert cfg.use_mock is True
@@ -32,6 +38,12 @@ def test_agent_config_defaults_and_env():
         os.environ["SCHEDULER_USE_MOCK_AGENT"] = "true"
         cfg_override = AgentConfig.from_env()
         assert cfg_override.use_mock is True
+
+        # Test WORKLOAD_BACKEND=local forces mock
+        del os.environ["SCHEDULER_USE_MOCK_AGENT"]
+        os.environ["WORKLOAD_BACKEND"] = "local"
+        cfg_local = AgentConfig.from_env()
+        assert cfg_local.use_mock is True
     finally:
         if old_gemini_key is not None:
             os.environ["GEMINI_API_KEY"] = old_gemini_key
@@ -43,8 +55,15 @@ def test_agent_config_defaults_and_env():
         elif "GOOGLE_API_KEY" in os.environ:
             del os.environ["GOOGLE_API_KEY"]
 
-        if "SCHEDULER_USE_MOCK_AGENT" in os.environ:
+        if old_mock_agent is not None:
+            os.environ["SCHEDULER_USE_MOCK_AGENT"] = old_mock_agent
+        elif "SCHEDULER_USE_MOCK_AGENT" in os.environ:
             del os.environ["SCHEDULER_USE_MOCK_AGENT"]
+
+        if old_backend is not None:
+            os.environ["WORKLOAD_BACKEND"] = old_backend
+        elif "WORKLOAD_BACKEND" in os.environ:
+            del os.environ["WORKLOAD_BACKEND"]
 
 
 def test_decision_record_model():

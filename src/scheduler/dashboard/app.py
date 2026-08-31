@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -140,6 +140,37 @@ def create_dashboard_app(
     def get_telemetry() -> Dict[str, Any]:
         """Retrieve real-time telemetry curves (loss trends, epoch progression, hardware power/temp)."""
         return manager.get_telemetry()
+
+    @app.get("/api/v1/nodes/{node_id}/logs", tags=["Observability"])
+    @app.get("/api/nodes/{node_id}/logs", tags=["Observability"])
+    def get_node_logs(
+        node_id: str,
+        limit: Optional[int] = Query(None, description="Max lines of terminal logs to retrieve"),
+        format: Optional[str] = Query("json", description="Output format: json or text"),
+    ) -> Any:
+        """Retrieve simulated device terminal stdout/stderr logs for a specific compute node."""
+        logs = manager.get_node_terminal_logs(node_id, limit=limit)
+        raw_logs = manager.get_node_raw_terminal_logs(node_id, limit=limit)
+        if format == "text":
+            return PlainTextResponse(raw_logs)
+        return {
+            "node_id": node_id,
+            "logs": logs,
+            "raw": raw_logs,
+            "total_lines": len(logs),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+
+    @app.get("/api/v1/nodes/{node_id}/raw_logs", tags=["Observability"])
+    @app.get("/api/nodes/{node_id}/raw_logs", tags=["Observability"])
+    def get_node_raw_logs(
+        node_id: str,
+        limit: Optional[int] = Query(None, description="Max lines of terminal logs to retrieve"),
+    ) -> PlainTextResponse:
+        """Retrieve raw newline-delimited terminal logs for direct stream/terminal display."""
+        raw_logs = manager.get_node_raw_terminal_logs(node_id, limit=limit)
+        return PlainTextResponse(raw_logs)
+
 
     # -------------------------------------------------------------------------
     # Dynamic Compute Management Endpoints (Requirement 4)

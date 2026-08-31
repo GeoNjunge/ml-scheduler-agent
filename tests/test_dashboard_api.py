@@ -422,7 +422,7 @@ def test_critical_job_submission_emits_reasoning_and_negative_constraints(dashbo
     res_data = crit_resp.json()
     assert "correlation_id" in res_data
     assert "decision" in res_data
-    assert res_data["decision"]["selected_action"] in ["preempt", "wait", "allocate"]
+    assert res_data["decision"]["selected_action"] in ["preempt", "preemption", "wait", "allocate"]
 
     # Retrieve decision records
     dec_resp = dashboard_client.get(f"/api/v1/decisions?correlation_id={res_data['correlation_id']}")
@@ -454,6 +454,66 @@ def test_dashboard_ui_fallback_when_file_missing(monkeypatch, dashboard_manager)
     assert response.status_code == 200
     assert "Autonomous ML Scheduler Dashboard" in response.text
     assert "UI loading..." in response.text
+
+
+def test_compute_device_terminal_logs_and_reset(dashboard_client):
+    """Verify simulated device terminal logs for A100, T4, and CPU nodes, plus preemption transitions."""
+    from scheduler.demo.mock_terminal_logs import mock_terminal_logs
+
+    # 1. Reset to initial baseline state (Step 0)
+    mock_terminal_logs.reset()
+
+    # 2. Check initial A100 logs (Step 0)
+    a100_resp = dashboard_client.get("/api/v1/nodes/node-gpu-a100-1/logs")
+    assert a100_resp.status_code == 200
+    a100_data = a100_resp.json()
+    assert a100_data["node_id"] == "node-gpu-a100-1"
+    logs_a100 = a100_data["logs"]
+    assert any("NVIDIA-SMI" in line for line in logs_a100)
+    assert any("job-batch-embed-001" in line for line in logs_a100)
+    assert not any("SIGTSTP" in line for line in logs_a100)
+
+    # Check raw text endpoint alias
+    a100_raw = dashboard_client.get("/api/v1/nodes/node-gpu-a100-1/raw_logs")
+    assert a100_raw.status_code == 200
+    assert "NVIDIA A100-SXM4-80GB" in a100_raw.text
+
+    # 3. Check T4 logs
+    t4_resp = dashboard_client.get("/api/nodes/node-gpu-t4-1/logs")
+    assert t4_resp.status_code == 200
+    t4_data = t4_resp.json()
+    logs_t4 = t4_data["logs"]
+    assert any("Tesla T4" in line for line in logs_t4)
+    assert any("job-vision-train-002" in line for line in logs_t4)
+    assert any("338 imgs/sec" in line for line in logs_t4)
+
+    # 4. Check HighMem CPU logs
+    cpu_resp = dashboard_client.get("/api/v1/nodes/node-cpu-highmem-1/logs")
+    assert cpu_resp.status_code == 200
+    cpu_data = cpu_resp.json()
+    logs_cpu = cpu_data["logs"]
+    assert any("256.0 GB" in line for line in logs_cpu)
+    assert any("No discrete GPU accelerators detected" in line for line in logs_cpu)
+
+    # 5. Transition to Preemption state (Step 3)
+    mock_terminal_logs.set_preemption_state(True)
+
+    # 6. Check A100 logs now contain preemption signals and LoRA training
+    a100_post_resp = dashboard_client.get("/api/v1/nodes/node-gpu-a100-1/logs")
+    assert a100_post_resp.status_code == 200
+    logs_a100_post = a100_post_resp.json()["logs"]
+    assert any("SIGTSTP" in line for line in logs_a100_post)
+    assert any("SIGCONT" in line for line in logs_a100_post)
+    assert any("2,438 tokens/sec" in line for line in logs_a100_post)
+    assert any("Loss: 2.1055" in line for line in logs_a100_post)
+
+    # 7. Reset and confirm logs return to Step 0
+    mock_terminal_logs.reset()
+    a100_reset_resp = dashboard_client.get("/api/v1/nodes/node-gpu-a100-1/logs")
+    assert a100_reset_resp.status_code == 200
+    assert not any("SIGTSTP" in line for line in a100_reset_resp.json()["logs"])
+
+
 
 
 

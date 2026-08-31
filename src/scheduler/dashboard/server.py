@@ -40,7 +40,7 @@ def main() -> None:
     parser.add_argument(
         "--backend",
         default=os.getenv("WORKLOAD_BACKEND", "registry"),
-        choices=["simulator", "gcp_vm", "registry"],
+        choices=["simulator", "gcp_vm", "registry", "local", "mock"],
         help="Workload backend target to inspect and control (default: registry)",
     )
     parser.add_argument(
@@ -54,10 +54,12 @@ def main() -> None:
     logger.info(f"🚀 Initializing Observability Dashboard with backend={args.backend}...")
     if args.backend == "gcp_vm":
         backend = get_backend("gcp_vm", base_url=args.vm_url)
-    elif args.backend == "registry":
-        backend = get_backend("registry", gcp_base_url=args.vm_url, seed_demo=True)
-    else:
+    elif args.backend in ("local", "mock"):
         backend = get_backend("simulator", seed_demo=True)
+    elif args.backend == "simulator":
+        backend = get_backend("simulator", seed_demo=True)
+    else:
+        backend = get_backend("registry", gcp_base_url=args.vm_url, seed_demo=True)
 
 
 

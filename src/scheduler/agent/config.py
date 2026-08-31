@@ -22,8 +22,11 @@ class AgentConfig:
         """Load configuration from environment variables."""
         api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         model_name = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
-        # If no API key is set, default to mock/stub mode for offline determinism
-        use_mock_env = os.environ.get("SCHEDULER_USE_MOCK_AGENT", "").lower() in ("true", "1", "yes")
+        backend = os.environ.get("WORKLOAD_BACKEND", "").strip().lower()
+        use_mock_env = (
+            backend in ("local", "mock")
+            or os.environ.get("SCHEDULER_USE_MOCK_AGENT", "").lower() in ("true", "1", "yes")
+        )
         use_mock = use_mock_env or (api_key is None or api_key.strip() == "")
 
         return cls(

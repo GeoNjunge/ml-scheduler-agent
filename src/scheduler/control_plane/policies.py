@@ -600,51 +600,103 @@ def evaluate_negative_preemption_constraints(
     # Normalize resources dictionary
     resources_dict: Dict[str, ComputeResource] = {}
     if hasattr(cluster_state, "resources") and isinstance(cluster_state.resources, dict):
-        resources_dict = cluster_state.resources
+        for k, v in cluster_state.resources.items():
+            if isinstance(v, ComputeResource):
+                resources_dict[k] = v
+            elif isinstance(v, dict):
+                rid = v.get("id") or v.get("node_id") or k
+                rt_val = v.get("resource_type", "GPU_T4_16GB")
+                vram_val = float(v.get("vram_gb") or (80.0 if "A100" in str(rt_val) else (16.0 if "T4" in str(rt_val) else 0.0)))
+                curr_job = v.get("current_job_id") or v.get("active_job_id")
+                if not curr_job and isinstance(v.get("telemetry"), dict):
+                    curr_job = v.get("telemetry", {}).get("current_job_id")
+                node_obj = ComputeResource(
+                    id=rid,
+                    resource_type=ResourceType(rt_val) if rt_val in [e.value for e in ResourceType] else (ResourceType.CPU_HIGHMEM_256GB if "CPU" in str(rt_val) else ResourceType.GPU_T4_16GB),
+                    cpu_capacity=float(v.get("cpu_capacity", 8.0)),
+                    memory_capacity_gb=float(v.get("memory_capacity_gb", 32.0)),
+                    gpu_capacity=float(v.get("gpu_capacity", 0.0 if "CPU" in str(rt_val) else 1.0)),
+                    vram_gb=vram_val,
+                )
+                if curr_job:
+                    node_obj.allocate_job(
+                        curr_job,
+                        float(v.get("allocated_cpu", 1.0)),
+                        float(v.get("allocated_memory_gb", 4.0)),
+                        float(v.get("allocated_gpu", 1.0)),
+                    )
+                resources_dict[rid] = node_obj
     elif isinstance(cluster_state, dict) and "resources" in cluster_state:
         res_raw = cluster_state["resources"]
-        if isinstance(res_raw, list):
-            for r in res_raw:
-                if isinstance(r, dict):
-                    rid = r.get("id") or r.get("node_id") or "node"
-                    rt_val = r.get("resource_type", "GPU_T4_16GB")
-                    vram_val = float(r.get("vram_gb") or (80.0 if "A100" in str(rt_val) else (16.0 if "T4" in str(rt_val) else 0.0)))
-                    curr_job = r.get("current_job_id") or r.get("active_job_id")
-                    if not curr_job and isinstance(r.get("telemetry"), dict):
-                        curr_job = r.get("telemetry", {}).get("current_job_id")
+        res_items = res_raw if isinstance(res_raw, list) else list(res_raw.values())
+        for r in res_items:
+            if isinstance(r, dict):
+                rid = r.get("id") or r.get("node_id") or "node"
+                rt_val = r.get("resource_type", "GPU_T4_16GB")
+                vram_val = float(r.get("vram_gb") or (80.0 if "A100" in str(rt_val) else (16.0 if "T4" in str(rt_val) else 0.0)))
+                curr_job = r.get("current_job_id") or r.get("active_job_id")
+                if not curr_job and isinstance(r.get("telemetry"), dict):
+                    curr_job = r.get("telemetry", {}).get("current_job_id")
 
-                    node_obj = ComputeResource(
-                        id=rid,
-                        resource_type=ResourceType(rt_val) if rt_val in [e.value for e in ResourceType] else ResourceType.GPU_T4_16GB,
-                        cpu_capacity=float(r.get("cpu_capacity", 8.0)),
-                        memory_capacity_gb=float(r.get("memory_capacity_gb", 32.0)),
-                        gpu_capacity=float(r.get("gpu_capacity", 1.0)),
-                        vram_gb=vram_val,
+                node_obj = ComputeResource(
+                    id=rid,
+                    resource_type=ResourceType(rt_val) if rt_val in [e.value for e in ResourceType] else (ResourceType.CPU_HIGHMEM_256GB if "CPU" in str(rt_val) else ResourceType.GPU_T4_16GB),
+                    cpu_capacity=float(r.get("cpu_capacity", 8.0)),
+                    memory_capacity_gb=float(r.get("memory_capacity_gb", 32.0)),
+                    gpu_capacity=float(r.get("gpu_capacity", 0.0 if "CPU" in str(rt_val) else 1.0)),
+                    vram_gb=vram_val,
+                )
+                if curr_job:
+                    node_obj.allocate_job(
+                        curr_job,
+                        float(r.get("allocated_cpu", 1.0)),
+                        float(r.get("allocated_memory_gb", 4.0)),
+                        float(r.get("allocated_gpu", 1.0)),
                     )
-                    if curr_job:
-                        node_obj.allocate_job(
-                            curr_job,
-                            float(r.get("allocated_cpu", 1.0)),
-                            float(r.get("allocated_memory_gb", 4.0)),
-                            float(r.get("allocated_gpu", 1.0)),
-                        )
-                    resources_dict[rid] = node_obj
-                elif hasattr(r, "id"):
-                    resources_dict[r.id] = r
-        elif isinstance(res_raw, dict):
-            resources_dict = res_raw
+                resources_dict[rid] = node_obj
+            elif hasattr(r, "id"):
+                resources_dict[r.id] = r
 
     # Normalize jobs dictionary
     jobs_dict: Dict[str, Job] = {}
     if hasattr(cluster_state, "jobs") and isinstance(cluster_state.jobs, dict):
-        jobs_dict = cluster_state.jobs
-    elif isinstance(cluster_state, dict) and "jobs" in cluster_state:
-        jobs_raw = cluster_state["jobs"]
-        if isinstance(jobs_raw, list):
-            for j in jobs_raw:
-                if isinstance(j, dict):
-                    jid = j.get("id") or j.get("job_id") or "job"
-                    jobs_dict[jid] = Job(
+        for k, v in cluster_state.jobs.items():
+            if isinstance(v, Job):
+                jobs_dict[k] = v
+            elif isinstance(v, dict):
+                jid = v.get("id") or v.get("job_id") or k
+                try:
+                    jobs_dict[jid] = Job.from_dict(v) if hasattr(Job, "from_dict") else Job(
+                        id=jid,
+                        name=v.get("name", "workload"),
+                        workload_type=v.get("workload_type", WorkloadType.TRAINING),
+                        status=JobStatus(v.get("status", "RUNNING")),
+                        priority=JobPriority.from_value(v.get("priority", "HIGH")),
+                        cpu_required=float(v.get("cpu_required", 1.0)),
+                        memory_required_gb=float(v.get("memory_required_gb", 4.0)),
+                        gpu_required=float(v.get("gpu_required", 0.0)),
+                        estimated_runtime_minutes=float(v.get("estimated_runtime_minutes", 60.0)),
+                        elapsed_runtime_minutes=float(v.get("elapsed_runtime_minutes", 0.0)),
+                    )
+                except Exception:
+                    pass
+    elif isinstance(cluster_state, dict):
+        all_raw_jobs = []
+        if "jobs" in cluster_state:
+            raw = cluster_state["jobs"]
+            all_raw_jobs.extend(raw if isinstance(raw, list) else list(raw.values()))
+        for k in ("running_jobs", "queued_jobs", "pending_jobs", "paused_jobs"):
+            if k in cluster_state:
+                raw = cluster_state[k]
+                all_raw_jobs.extend(raw if isinstance(raw, list) else list(raw.values()))
+
+        for j in all_raw_jobs:
+            if isinstance(j, Job):
+                jobs_dict[j.id] = j
+            elif isinstance(j, dict):
+                jid = j.get("id") or j.get("job_id") or "job"
+                try:
+                    jobs_dict[jid] = Job.from_dict(j) if hasattr(Job, "from_dict") else Job(
                         id=jid,
                         name=j.get("name", "workload"),
                         workload_type=j.get("workload_type", WorkloadType.TRAINING),
@@ -656,21 +708,85 @@ def evaluate_negative_preemption_constraints(
                         estimated_runtime_minutes=float(j.get("estimated_runtime_minutes", 60.0)),
                         elapsed_runtime_minutes=float(j.get("elapsed_runtime_minutes", 0.0)),
                     )
-                elif hasattr(j, "id"):
-                    jobs_dict[j.id] = j
-        elif isinstance(jobs_raw, dict):
-            jobs_dict = jobs_raw
+                except Exception:
+                    pass
+            elif hasattr(j, "id"):
+                jobs_dict[j.id] = j
 
     current_time = getattr(cluster_state, "current_time", datetime.now(timezone.utc))
 
     for resource in resources_dict.values():
         if not resource.is_occupied:
+            if req_gpu > resource.available_gpu or req_vram > resource.vram_gb:
+                avail_vram = float(resource.vram_gb)
+                total_vram = float(resource.vram_gb)
+                vram_deficit = max(0.0, req_vram - avail_vram)
+                avail_gpu = float(resource.available_gpu)
+                total_gpu = float(resource.gpu_capacity)
+                gpu_deficit = max(0.0, req_gpu - avail_gpu)
+                avail_cpu = float(resource.available_cpu)
+                total_cpu = float(resource.cpu_capacity)
+                cpu_deficit = max(0.0, req_cpu - avail_cpu)
+                avail_mem = float(resource.available_memory_gb)
+                total_mem = float(resource.memory_capacity_gb)
+                mem_deficit = max(0.0, req_mem - avail_mem)
+
+                violations = [
+                    f"Hardware Incompatible: Node has {total_gpu:.0f} GPUs (Job requires {req_gpu:.0f} GPU / {req_vram:.1f} GB VRAM)",
+                    f"VRAM Deficit: {avail_vram:.1f} GB avail / {total_vram:.1f} GB total < {req_vram:.1f} GB req (-{vram_deficit:.1f} GB deficit)",
+                ]
+
+                thought_narrative = (
+                    f"Job '{target_job.id}' ({target_job.priority.name}) cannot be scheduled on '{resource.id}':\n"
+                    f"- Node has {total_gpu:.0f} GPUs and {total_vram:.1f} GB VRAM < {req_vram:.1f} GB req (-{vram_deficit:.1f} GB deficit).\n"
+                    f"- Node is CPU-only and cannot satisfy CUDA GPU accelerator requirements."
+                )
+
+                evaluations.append({
+                    "node_id": resource.id,
+                    "node_type": resource.resource_type.value if hasattr(resource.resource_type, "value") else str(resource.resource_type),
+                    "running_job_id": None,
+                    "running_job_name": None,
+                    "running_job_priority": None,
+                    "target_job_id": target_job.id,
+                    "target_job_priority": target_job.priority.name,
+                    "priority_allows_preemption": False,
+                    "is_preemptible": False,
+                    "status": "REJECTED",
+                    "constraint_violations": violations,
+                    "thought_narrative": thought_narrative,
+                    "node_specs": {
+                        "vram_gb": total_vram,
+                        "memory_capacity_gb": total_mem,
+                        "cpu_capacity": total_cpu,
+                        "gpu_capacity": total_gpu,
+                        "available_vram_gb": avail_vram,
+                        "available_memory_gb": avail_mem,
+                        "available_cpu": avail_cpu,
+                        "available_gpu": avail_gpu,
+                    },
+                    "job_requirements": {
+                        "vram_required_gb": req_vram,
+                        "memory_required_gb": req_mem,
+                        "cpu_required": req_cpu,
+                        "gpu_required": req_gpu,
+                    },
+                    "deltas": {
+                        "vram_deficit_gb": round(vram_deficit, 1),
+                        "gpu_deficit": round(gpu_deficit, 1),
+                        "memory_deficit_gb": round(mem_deficit, 1),
+                        "cpu_deficit_cores": round(cpu_deficit, 1),
+                        "reclaimable_vram_gb": 0.0,
+                        "reclaimable_memory_gb": 0.0,
+                        "reclaimable_cpu_cores": 0.0,
+                        "reclaimable_gpu": 0.0,
+                    },
+                })
             continue
 
         running_job_id = resource.current_job_id
         if not running_job_id or running_job_id not in jobs_dict:
             continue
-
 
         running_job = jobs_dict[running_job_id]
         priority_allows = target_job.priority.value > running_job.priority.value
@@ -708,22 +824,22 @@ def evaluate_negative_preemption_constraints(
             )
 
         # Quantitative Resource Delta Mandate for Violations
-        if req_vram > 0 and (avail_vram < req_vram or total_vram < req_vram):
+        if req_vram > 0 and (total_vram < req_vram):
             violations.append(
                 f"VRAM: {avail_vram:.1f} GB available < {req_vram:.1f} GB required (-{vram_deficit:.1f} GB deficit)"
             )
 
-        if req_gpu > 0 and (avail_gpu < req_gpu or total_gpu < req_gpu):
+        if req_gpu > 0 and (total_gpu < req_gpu):
             violations.append(
                 f"GPUs: {avail_gpu:.1f} available < {req_gpu:.1f} required (-{gpu_deficit:.1f} deficit)"
             )
 
-        if avail_mem < req_mem or total_mem < req_mem:
+        if total_mem < req_mem:
             violations.append(
                 f"RAM: {avail_mem:.1f} GB available < {req_mem:.1f} GB required (-{mem_deficit:.1f} GB deficit)"
             )
 
-        if avail_cpu < req_cpu or total_cpu < req_cpu:
+        if total_cpu < req_cpu:
             violations.append(
                 f"CPU: {avail_cpu:.1f} cores available < {req_cpu:.1f} cores required (-{cpu_deficit:.1f} cores deficit)"
             )
@@ -740,30 +856,24 @@ def evaluate_negative_preemption_constraints(
             thought_narrative = (
                 f"Job '{target_job.id}' ({target_job.priority.name}) cannot be scheduled on '{resource.id}':\n"
                 f"- VRAM: {avail_vram:.1f} GB avail / {total_vram:.1f} GB total < {req_vram:.1f} GB req (Deficit: -{vram_deficit:.1f} GB)\n"
-                f"- GPUs: {avail_gpu:.1f} avail / {total_gpu:.1f} total < {req_gpu:.1f} req (Deficit: -{gpu_deficit:.1f})\n"
-                f"- CPU: {avail_cpu:.1f} cores avail / {total_cpu:.1f} total < {req_cpu:.1f} req\n"
-                f"Preemption Analysis: Preempting active workloads on '{resource.id}' yields {reclaimable_vram:.1f} GB VRAM, which is insufficient for {req_vram:.1f} GB requirement."
+                f"- Preemption Analysis: Preempting active workloads on '{resource.id}' yields {reclaimable_vram:.1f} GB VRAM, which is insufficient for {req_vram:.1f} GB requirement."
             )
         elif not priority_allows:
             thought_narrative = (
                 f"Job '{target_job.id}' ({target_job.priority.name}) cannot be scheduled on '{resource.id}':\n"
-                f"- VRAM: {avail_vram:.1f} GB avail / {total_vram:.1f} GB total < {req_vram:.1f} GB req (Deficit: -{vram_deficit:.1f} GB)\n"
-                f"- GPUs: {avail_gpu:.1f} avail / {total_gpu:.1f} total < {req_gpu:.1f} req (Deficit: -{gpu_deficit:.1f})\n"
-                f"- CPU: {avail_cpu:.1f} cores avail / {total_cpu:.1f} total < {req_cpu:.1f} req\n"
-                f"Preemption Analysis: Active running job '{running_job.id}' is {running_job.priority.name} priority and cannot be preempted by {target_job.priority.name}."
+                f"- VRAM: {avail_vram:.1f} GB avail / {total_vram:.1f} GB total < {req_vram:.1f} GB req (-{vram_deficit:.1f} GB deficit)\n"
+                f"- Preemption Analysis: Active running job '{running_job.id}' is {running_job.priority.name} priority and cannot be preempted by {target_job.priority.name}."
             )
         elif violations:
             thought_narrative = (
                 f"Job '{target_job.id}' ({target_job.priority.name}) cannot be scheduled on '{resource.id}':\n"
-                f"- VRAM: {avail_vram:.1f} GB avail / {total_vram:.1f} GB total < {req_vram:.1f} GB req (Deficit: -{vram_deficit:.1f} GB)\n"
-                f"- GPUs: {avail_gpu:.1f} avail / {total_gpu:.1f} total < {req_gpu:.1f} req (Deficit: -{gpu_deficit:.1f})\n"
-                f"- CPU: {avail_cpu:.1f} cores avail / {total_cpu:.1f} total < {req_cpu:.1f} req\n"
-                f"Preemption Analysis: Preemption rejected due to constraints: {'; '.join(violations)}."
+                f"- VRAM: {avail_vram:.1f} GB avail / {total_vram:.1f} GB total < {req_vram:.1f} GB req (-{vram_deficit:.1f} GB deficit)\n"
+                f"- Preemption Analysis: Preemption rejected due to constraints: {'; '.join(violations)}."
             )
         else:
             thought_narrative = (
-                f"Job '{target_job.id}' ({target_job.priority.name}) candidate evaluation on '{resource.id}':\n"
-                f"Preemption Analysis: Preempting active workloads on '{resource.id}' yields {reclaimable_vram:.1f} GB VRAM, safely satisfying {req_vram:.1f} GB requirement."
+                f"VRAM: {avail_vram:.1f} GB avail / {total_vram:.1f} GB total < {req_vram:.1f} GB req (-{vram_deficit:.1f} GB deficit)\n"
+                f"Preemption Analysis: Preempting '{running_job.id}' on '{resource.id}' reclaims {reclaimable_vram:.1f} GB VRAM."
             )
 
         evaluations.append({

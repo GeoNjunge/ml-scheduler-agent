@@ -1,26 +1,15 @@
 """Realistic demo scenario generator for ML Workload Scheduler."""
 
 from datetime import datetime, timedelta, timezone
-from typing import Tuple
 
-from ..domain.enums import ExecutionMode, JobPriority, JobStatus, ProviderType, ResourceType, WorkloadType
-
+from ..domain.enums import ExecutionMode, JobPriority, ProviderType, ResourceType, WorkloadType
 from ..domain.job import Job
 from ..domain.resource import ComputeResource
 from ..simulator.simulator import ClusterSimulator
 
 
 def create_demo_cluster(start_time: datetime | None = None) -> ClusterSimulator:
-    """Instantiate a simulator loaded with realistic demo compute nodes and workloads.
-
-    The demo scenario demonstrates:
-    - 3 compute resources (GPU A100, GPU T4, High-memory CPU node)
-    - 4 workloads across LOW, MEDIUM, HIGH, and CRITICAL priorities
-    - A low-priority batch embedding job currently occupying the high-end A100 GPU
-    - A critical deadline-sensitive LLM fine-tuning job queued and awaiting GPU resources
-    - A high-priority computer vision training job running on the T4 GPU
-    - A medium-priority CPU feature-engineering job queued for compute
-    """
+    """Instantiate a simulator loaded with baseline demo compute nodes and workloads."""
     initial_time = (
         start_time
         if start_time is not None
@@ -86,21 +75,7 @@ def create_demo_cluster(start_time: datetime | None = None) -> ClusterSimulator:
     sim.start_job(high_priority_job.id, gpu_t4.id)
     high_priority_job.elapsed_runtime_minutes = 10.0
 
-    # 4. Critical deadline-sensitive LLM fine-tuning job waiting in queue (Requires eviction)
-    deadline_sensitive_job = sim.create_job(
-        id="job-llm-finetune-003",
-        name="Customer Support LoRA",
-        workload_type=WorkloadType.FINE_TUNING,
-        priority=JobPriority.CRITICAL,
-        cpu_required=8.0,
-        memory_required_gb=64.0,
-        gpu_required=1.0,
-        estimated_runtime_minutes=45.0,
-        deadline=initial_time + timedelta(minutes=60),  # 60 min deadline for 45 min job!
-    )
-    sim.submit_job(deadline_sensitive_job)
-
-    # 5. Medium-priority CPU feature-engineering job waiting in queue (Fits idle capacity)
+    # 4. Medium-priority CPU feature-engineering job waiting in queue
     cpu_prep_job = sim.create_job(
         id="job-feature-prep-004",
         name="Feature Engineering",
@@ -114,11 +89,25 @@ def create_demo_cluster(start_time: datetime | None = None) -> ClusterSimulator:
     )
     sim.submit_job(cpu_prep_job)
 
+    # 5. Urgent/Critical LLM fine-tuning job waiting in queue (Triggers preemption)
+    critical_job = sim.create_job(
+        id="job-llm-finetune-003",
+        name="Llama-3 LoRA Fine-Tuning",
+        workload_type=WorkloadType.FINE_TUNING,
+        priority=JobPriority.CRITICAL,
+        cpu_required=8.0,
+        memory_required_gb=64.0,
+        gpu_required=1.0,
+        estimated_runtime_minutes=45.0,
+        deadline=initial_time + timedelta(minutes=45),
+    )
+    sim.submit_job(critical_job)
+
     return sim
 
 
 def create_demo_compute_registry(start_time: datetime | None = None) -> "ComputeRegistry":
-    """Instantiate a dynamic ComputeRegistry loaded with demo compute node specifications."""
+    """Instantiate a dynamic ComputeRegistry loaded with baseline demo compute node specifications."""
     from ..compute_engine.registry import ComputeNodeSpec, ComputeRegistry
 
     initial_time = (
@@ -163,7 +152,6 @@ def create_demo_compute_registry(start_time: datetime | None = None) -> "Compute
         )
     )
 
-
     # Register workloads
     low_priority_job = registry.create_job(
         id="job-batch-embed-001",
@@ -194,19 +182,6 @@ def create_demo_compute_registry(start_time: datetime | None = None) -> "Compute
     registry.start_job(high_priority_job.id, "node-gpu-t4-1")
     high_priority_job.elapsed_runtime_minutes = 10.0
 
-    deadline_sensitive_job = registry.create_job(
-        id="job-llm-finetune-003",
-        name="Customer Support LoRA",
-        workload_type=WorkloadType.FINE_TUNING,
-        priority=JobPriority.CRITICAL,
-        cpu_required=8.0,
-        memory_required_gb=64.0,
-        gpu_required=1.0,
-        estimated_runtime_minutes=45.0,
-        deadline=initial_time + timedelta(minutes=60),
-    )
-    registry.submit_job(deadline_sensitive_job)
-
     cpu_prep_job = registry.create_job(
         id="job-feature-prep-004",
         name="Feature Engineering",
@@ -220,5 +195,17 @@ def create_demo_compute_registry(start_time: datetime | None = None) -> "Compute
     )
     registry.submit_job(cpu_prep_job)
 
-    return registry
+    critical_job = registry.create_job(
+        id="job-llm-finetune-003",
+        name="Llama-3 LoRA Fine-Tuning",
+        workload_type=WorkloadType.FINE_TUNING,
+        priority=JobPriority.CRITICAL,
+        cpu_required=8.0,
+        memory_required_gb=64.0,
+        gpu_required=1.0,
+        estimated_runtime_minutes=45.0,
+        deadline=initial_time + timedelta(minutes=45),
+    )
+    registry.submit_job(critical_job)
 
+    return registry
